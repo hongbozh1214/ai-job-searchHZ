@@ -6,7 +6,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from tools.scrape_source_check import MARKET_COUNTRIES, check, no_duplicate_keys
+from tempfile import TemporaryDirectory
+
+from tools.scrape_source_check import MARKET_COUNTRIES, check, jd_report, no_duplicate_keys
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -127,3 +129,101 @@ class ScrapeSourceCheckTests(unittest.TestCase):
         for market in ("europe", "finland"):
             workflow = (ROOT / f"markets/{market}/workflows/scrape-jobs.md").read_text(encoding="utf-8")
             self.assertIn("Use Step 1e's dedicated LinkedIn and Indeed list rules", workflow)
+
+
+class JdReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.original = {
+            "sources": ["linkedin", "indeed"],
+            "status": "ready",
+            "verified_original_url": "https://careers.example/jobs/42",
+            "identity": "verified",
+            "full_jd": True,
+        }
+
+    def test_market_and_source_counts_retain_each_stage_without_double_counting(self):
+        report = jd_report({
+            "verified": {**self.original, "sources": ["linkedin", "indeed", "linkedin"]},
+            "blocked": {"sources": ["indeed"], "status": "pending", "reason": "access_blocked",
+                        "has_body": True},
+            "incomplete": {**self.original, "sources": ["euraxess"], "status": "pending",
+                           "reason": "incomplete_jd", "has_body": True, "full_jd": False,
+                           "provisional_eligible": True,
+                           "verified_original_url": "https://careers.example/jobs/43"},
+            "deferred": {"sources": ["linkedin"], "status": "pending", "reason": "not_attempted",
+                         "has_body": False},
+        }, sources_with_results=["work-in-finland"])
+        stages = ("candidates", "with_body", "original_verified", "provisional", "ready", "pending", "body_unknown")
+        self.assertEqual(tuple(report[key] for key in stages), (4, 3, 2, 1, 1, 3, 0))
+        self.assertEqual(report["by_source"], {
+            "euraxess": {**dict(zip(stages, (1, 1, 1, 1, 0, 1, 0))), "blockers": {"incomplete_jd": 1}},
+            "indeed": {**dict(zip(stages, (2, 2, 1, 0, 1, 1, 0))), "blockers": {"access_blocked": 1}},
+            "linkedin": {**dict(zip(stages, (2, 1, 1, 0, 1, 1, 0))), "blockers": {"not_attempted": 1}},
+            "work-in-finland": {**dict.fromkeys(stages, 0), "blockers": {}},
+        })
+        self.assertEqual(report["blockers"], {"access_blocked": 1, "incomplete_jd": 1, "not_attempted": 1})
+
+    def test_unknown_legacy_body_and_url_without_body_do_not_advance(self):
+        report = jd_report({
+            "legacy": {"sources": ["linkedin"], "status": "pending", "reason": "not_attempted"},
+            "known_original": {**self.original, "status": "pending", "reason": "incomplete_jd",
+                               "has_body": False, "full_jd": False},
+        })
+        self.assertEqual(report["body_unknown"], 1)
+        self.assertEqual(report["with_body"], 0)
+        self.assertEqual(report["original_verified"], 0)
+
+    def test_list_link_or_unverified_detail_cannot_count_as_ready(self):
+        for change in (
+            {"identity": "unconfirmed"},
+            {"has_body": False},
+            {"has_body": "yes"},
+            {"full_jd": False},
+            {"provisional_eligible": True},
+            {"verified_original_url": "https://fi.indeed.com/viewjob?jk=1"},
+            {"verified_original_url": "https://www.linkedin.com/jobs/view/1"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                jd_report({"candidate": {**self.original, **change}})
+
+    def test_duplicate_verified_url_is_rejected(self):
+        with self.assertRaises(ValueError):
+            jd_report({"portal-a": self.original, "portal-b": {
+                **self.original, "verified_original_url": "https://careers.example/jobs/42/#top",
+                "status": "pending", "reason": "incomplete_jd", "has_body": True, "full_jd": False,
+            }})
+
+    def test_cli_output_contains_counts_without_candidate_links(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "outcomes.json"
+            path.write_text(json.dumps({
+                "candidate": self.original,
+                "euraxess-partial": {
+                    "sources": ["euraxess"], "status": "pending", "reason": "incomplete_jd",
+                    "has_body": True, "provisional_eligible": True, "full_jd": False,
+                    "verified_original_url": "https://euraxess.ec.europa.eu/jobs/800001",
+                    "identity": "verified",
+                },
+            }), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "tools/scrape_source_check.py", "jd", "--market", "finland",
+                 "--input", str(path), "--sources-with-results", "eures"],
+                cwd=ROOT, capture_output=True, text=True, check=True,
+            )
+        report = json.loads(result.stdout)
+        self.assertEqual((report["market"], report["ready"], report["candidates"]), ("finland", 1, 2))
+        self.assertEqual(report["by_source"]["eures"]["candidates"], 0)
+        euraxess = report["by_source"]["euraxess"]
+        self.assertEqual([euraxess[key] for key in ("candidates", "with_body", "original_verified", "provisional", "ready")],
+                         [1, 1, 1, 1, 0])
+        self.assertEqual(euraxess["blockers"], {"incomplete_jd": 1})
+        self.assertNotIn("careers.example", result.stdout)
+        self.assertNotIn("euraxess.ec.europa.eu", result.stdout)
+
+    def test_shared_detail_workflow_reports_jd_readiness(self):
+        spec = (ROOT / ".claude/skills/job-scraper/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("LinkedIn and Indeed list leads in Europe/Finland", spec)
+        self.assertIn("scrape_source_check.py jd --market <europe|finland>", spec)
+        self.assertIn("has_body", spec)
+        self.assertIn("provisional_eligible", spec)
+        self.assertIn("--sources-with-results <label>", spec)

@@ -11,6 +11,13 @@ function parsedStderr(stderr: string): { error?: string; code?: string } {
   }
 }
 
+test("detail accepts single-request as a switch only", async () => {
+  const accepted = await runCLI(["detail", "invalid-id", "--single-request"]);
+  expect(parsedStderr(accepted.stderr).code).toBe("BAD_ID");
+  const rejected = await runCLI(["detail", "123456", "--single-request", "true"]);
+  expect(parsedStderr(rejected.stderr).code).toBe("BAD_ARG");
+});
+
 describe("LinkedIn CLI flag validation", () => {
   describe("numeric flag validation", () => {
     test("non-numeric string exits 1 with BAD_ARG", async () => {

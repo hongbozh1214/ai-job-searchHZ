@@ -103,7 +103,8 @@ export function parseEuresDetail(value: unknown, selected: { id: string; title?:
   if (typeof profile.description !== 'string' || !profile.description.trim()) throw Error('eures_detail_body_missing')
   if (typeof profile.employer?.name !== 'string' || !profile.employer.name.trim()) throw Error('eures_detail_employer_missing')
   const locations = Array.isArray(profile.locations) ? profile.locations.map((v: any) => [v?.cityName, v?.countryCode].filter(s => typeof s === 'string' && s.trim()).join(', ')).filter(Boolean) : []
-  return { id: selected.id, title: profile.title.trim(), company: profile.employer.name.trim(), location: [...new Set(locations)].join('; ') || null, description: profile.description, language, url, source_ats: 'generic', portal: 'eures', date: null, date_source: null, canonical_url: null, url_kind: 'official_api_detail', needs_detail: true, body_coverage: 'provided_description_field_read', JD_completeness: 'unverified', identity: 'response_id_matches_requested_raw_ID', title_crosscheck: selected.title === undefined ? 'not_performed' : 'matched', source_title: profile.title, source_description: profile.description, source_id: selected.id, source_api_url: url, observed_at: new Date().toISOString() }
+  const countryCodes = Array.isArray(profile.locations) ? profile.locations.map((v: any) => v?.countryCode).filter((code: unknown): code is string => typeof code === 'string' && /^[A-Z]{2}$/.test(code)) : []
+  return { id: selected.id, title: profile.title.trim(), company: profile.employer.name.trim(), location: [...new Set(locations)].join('; ') || null, country_codes: [...new Set(countryCodes)], description: profile.description, language, url, source_ats: 'generic', portal: 'eures', date: null, date_source: null, canonical_url: null, url_kind: 'official_api_detail', needs_detail: true, body_coverage: 'provided_description_field_read', JD_completeness: 'unverified', identity: 'response_id_matches_requested_raw_ID', title_crosscheck: selected.title === undefined ? 'not_performed' : 'matched', source_title: profile.title, source_description: profile.description, source_id: selected.id, source_api_url: url, observed_at: new Date().toISOString() }
 }
 
 /** Only select an explicitly supplied BA posting whose path binds the exact
@@ -144,6 +145,7 @@ export async function parseEuresBaOriginal(html: string, original: { url: string
   const posts = objects.filter(x => x && (x['@type'] === 'JobPosting' || Array.isArray(x['@type']) && x['@type'].includes('JobPosting')))
   if (canonical.length !== 1 || canonical[0] !== original.url || posts.length !== 1) throw Error('eures_original_identity_ambiguous')
   const post = posts[0], identifier = typeof post.identifier === 'string' ? post.identifier : post.identifier?.value
+  if (typeof identifier !== 'string' || !identifier.trim() || typeof post.url !== 'string' || !post.url.trim()) throw Error('eures_original_identity_fields_missing')
   if (identifier !== original.reference || post.url !== original.url) throw Error('eures_original_identity_mismatch')
   const normal = (s: string) => s.replace(/\s+/g, ' ').trim()
   if (typeof post.title !== 'string' || !normal(post.title)) throw Error('eures_original_title_missing')
@@ -168,12 +170,22 @@ export async function fetchEuresDetail(id: string, deps: Deps = {}) {
   try { url = euresDetailUrl(id) } catch { return { job: null, scan: fail('unknown', 'invalid_eures_id', 0) } }
   const response = await requestEures(url, deps)
   if (response.error) return { job: null, scan: response.error }
+  let apiJob: ReturnType<typeof parseEuresDetail>
   try {
-    const apiJob = parseEuresDetail(response.data, { id }), original = euresBaOriginal(response.data, apiJob.language as string)
-    if (!original) return { job: apiJob, scan: { ...fail('partial', 'description_read_canonical_and_full_JD_unverified', 1), errors: ['canonical_and_full_JD_unverified'] } }
-    const page = await requestEures(original.url, deps, undefined, true)
-    if (page.error) return { job: null, scan: { ...page.error, requests: 1 + page.error.requests, reason: 'original_page:' + page.error.reason } }
-    try { return { job: await parseEuresBaOriginal(page.html!, original, apiJob), scan: { ...fail('partial', 'one_original_JobPosting_description_read', 2), errors: [] } } }
-    catch (e) { return { job: null, scan: fail('parse_failed', e instanceof Error ? e.message : 'original_parse_failed', 2) } }
+    apiJob = parseEuresDetail(response.data, { id })
   } catch (e) { return { job: null, scan: fail('parse_failed', e instanceof Error ? e.message : 'detail_parse_failed', 1) } }
+  // The API record has independently matched the requested raw ID. Keep its
+  // evidence provisional if the separate original posting cannot be verified.
+  const provisional = (original_status: string, error: string, requests: number, retry_after: string | null = null) => ({
+    job: { ...apiJob, original_status, original_reason: error },
+    scan: { ...fail('partial', 'description_read_canonical_and_full_JD_unverified', requests, retry_after), errors: [error] },
+  })
+  let original: ReturnType<typeof euresBaOriginal>
+  try { original = euresBaOriginal(response.data, apiJob.language as string) }
+  catch (e) { return provisional('binding_unconfirmed', e instanceof Error ? e.message : 'original_link_unconfirmed', 1) }
+  if (!original) return provisional('unsupported_or_missing_link', 'canonical_and_full_JD_unverified', 1)
+  const page = await requestEures(original.url, deps, undefined, true)
+  if (page.error) return provisional(page.error.coverage, 'original_page:' + page.error.reason, 1 + page.error.requests, page.error.retry_after)
+  try { return { job: { ...await parseEuresBaOriginal(page.html!, original, apiJob), original_status: 'verified' }, scan: { ...fail('partial', 'one_original_JobPosting_description_read', 2), errors: [] } } }
+  catch (e) { return provisional('parse_failed', e instanceof Error ? e.message : 'original_parse_failed', 2) }
 }

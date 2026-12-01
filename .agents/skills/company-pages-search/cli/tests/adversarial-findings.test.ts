@@ -1,32 +1,55 @@
 import { describe, expect, test } from "bun:test";
-import { scrapeGenericLinks, curlFallback, type RobotsGate } from "../src/helpers";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { scrapeGenericLinks, htmlFetch } from "../src/helpers";
 import { runExampleCLI } from "./helpers";
 
 // Regression pins for defects found by an adversarial review (grok), not by
 // inspection. Each one was reproduced before it was fixed.
 
-describe("the gate is applied to every redirect hop, not just the first URL", () => {
-  test("permission for one origin is not spent on another", async () => {
-    // curl used -L, so a permitted first URL could redirect anywhere and the
-    // full browser header set went to a host whose robots.txt was never read.
-    const gated: string[] = [];
-    const gate: RobotsGate = async (u) => {
-      gated.push(u);
-      return u.startsWith("https://allowed.example");
-    };
-    // No redirect available in a unit test without a server; assert instead that
-    // the very first thing curlFallback does is gate the URL it was handed, and
-    // that a refusal short-circuits before any subprocess runs.
-    const body = await curlFallback("https://denied.example/jobs", gate);
-    expect(body).toBe("");
-    expect(gated).toEqual(["https://denied.example/jobs"]);
-  });
+describe("source access across redirects", () => {
+  test("relative redirects are resolved against the current path and gated independently", async () => {
+    const trace: string[] = []
+    const result = await htmlFetch("https://allowed.example/careers/start", {
+      gate: async url => { trace.push("check " + url); return true },
+      fetchImpl: async (url, init) => {
+        trace.push("request " + url)
+        expect(init?.redirect).toBe("manual")
+        return String(url).endsWith("/start")
+          ? new Response(null, { status: 302, headers: { Location: "new/page" } })
+          : new Response("careers page")
+      },
+    })
+    expect(result).toEqual({ body: "careers page", url: "https://allowed.example/careers/new/page" })
+    expect(trace).toEqual([
+      "check https://allowed.example/careers/start", "request https://allowed.example/careers/start",
+      "check https://allowed.example/careers/new/page", "request https://allowed.example/careers/new/page",
+    ])
+  })
 
-  test("a refusing gate yields no body even when curl would have succeeded", async () => {
-    const body = await curlFallback("https://example.com/jobs", async () => false);
-    expect(body).toBe("");
-  });
-});
+  test.each(["https://other.example/jobs", "http://allowed.example/downgrade", "file:///rejected", "/careers"])(
+    "stops before an unconfirmed redirect: %s", async location => {
+      const checks: string[] = []
+      const requests: string[] = []
+      await expect(htmlFetch("https://allowed.example/careers", {
+        gate: async url => { checks.push(url); return true },
+        fetchImpl: async url => { requests.push(String(url)); return new Response(null, { status: 302, headers: { Location: location } }) },
+      })).rejects.toMatchObject({ failureClass: "redirect_unconfirmed" })
+      expect(checks).toEqual(["https://allowed.example/careers"])
+      expect(requests).toEqual(checks)
+    },
+  )
+
+  test("at most two redirects are followed", async () => {
+    let count = 0
+    await expect(htmlFetch("https://allowed.example/careers", {
+      gate: async () => true,
+      fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "/careers/" + ++count } }),
+    })).rejects.toMatchObject({ failureClass: "redirect_unconfirmed" })
+    expect(count).toBe(3)
+  })
+})
 
 describe("generic scraper: href forms that used to scrape to zero links", () => {
   const base = "https://acme.example/careers";
@@ -81,39 +104,49 @@ describe("a misconfigured registry entry fails loudly, not as 'no openings'", ()
   });
 });
 
-describe("a 403 says which failure it was", () => {
-  test("gate refusal and a beaten retry are reported differently", async () => {
-    const { recordingFetch, stubResponse } = await import("./helpers");
-    const { htmlFetch } = await import("../src/helpers");
+test("permission failure sends no page request, while an allowed request can be blocked once", async () => {
+  const { recordingFetch, stubResponse } = await import("./helpers")
+  const denied = recordingFetch([stubResponse(403)])
+  await expect(htmlFetch("https://example.com/jobs", { fetchImpl: denied.impl, gate: async () => false }))
+    .rejects.toMatchObject({ failureClass: "robots_unconfirmed" })
+  expect(denied.calls).toHaveLength(0)
+  const blocked = recordingFetch([stubResponse(403)])
+  await expect(htmlFetch("https://example.com/jobs", { fetchImpl: blocked.impl, gate: async () => true }))
+    .rejects.toMatchObject({ failureClass: "bot_blocked" })
+  expect(blocked.calls).toHaveLength(1)
+})
 
-    const refused = recordingFetch([stubResponse(403)]);
-    await expect(
-      htmlFetch("https://example.com/jobs", {
-        fetchImpl: refused.impl,
-        gate: async () => false,
-        curl: async () => "",
-      }),
-    ).rejects.toThrow(/robots_unconfirmed/);
-
-    const beaten = recordingFetch([stubResponse(403)]);
-    await expect(
-      htmlFetch("https://example.com/jobs", {
-        fetchImpl: beaten.impl,
-        gate: async () => true,
-        curl: async () => "",
-      }),
-    ).rejects.toThrow(/permits it; the browser-header retry was still blocked/);
-  });
-
-  test("a permitted site whose curl succeeds still returns the body", async () => {
-    const { recordingFetch, stubResponse } = await import("./helpers");
-    const { htmlFetch } = await import("../src/helpers");
-    const { impl } = recordingFetch([stubResponse(403)]);
-    const body = await htmlFetch("https://example.com/jobs", {
-      fetchImpl: impl,
-      gate: async () => true,
-      curl: async () => "<html>ok</html>",
-    });
-    expect(body).toBe("<html>ok</html>");
-  });
-});
+test("legacy company search retains 429 and checker refusal in its CLI output", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "legacy-company-search-"))
+  try {
+    const registry = join(dir, "registry.json")
+    writeFileSync(registry, JSON.stringify([{ name: "Fixture", careers_url: "https://offline.invalid/careers", ats: "generic" }]))
+    const search = join(import.meta.dir, "../src/commands/search.ts")
+    const script = `
+      import { runSearch } from ${JSON.stringify(search)}
+      const request = async (target) => {
+        if (target !== 'https://offline.invalid/careers') throw Error('OFFLINE_UNMOCKED_FETCH_DENIED')
+        console.error('mocked-page-request')
+        return new Response(null, {status: 429, headers: {'Retry-After':'120'}})
+      }
+      process.exitCode = await runSearch({company: 'Fixture', format: 'json'}, {fetchImpl: request})
+    `
+    for (const allow of [false, true]) {
+      const child = Bun.spawn([process.execPath, "--preload", process.env.COMPANY_OFFLINE_PRELOAD!, "--eval", script], {
+        cwd: dir, env: { ...process.env, COMPANY_PAGES_REGISTRY: registry, COMPANY_OFFLINE_LEGACY_ROBOTS_FIXTURE: allow ? "1" : "0" },
+        stdout: "pipe", stderr: "pipe",
+      })
+      const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+      expect(exit).toBe(0)
+      expect(stderr.match(/mocked-page-request/g)?.length ?? 0).toBe(allow ? 1 : 0)
+      expect(JSON.parse(stdout)).toMatchObject({
+        meta: {
+          count: 0,
+          errors: [{ company: "Fixture", failure_class: allow ? "rate_limited" : "robots_unconfirmed", retry_after: allow ? "120" : null }],
+          coverage: [{ status: allow ? "rate_limited" : "unknown" }],
+        },
+        results: [],
+      })
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

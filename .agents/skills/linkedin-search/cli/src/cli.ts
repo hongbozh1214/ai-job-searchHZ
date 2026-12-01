@@ -40,7 +40,7 @@ const HELP = `linkedin-cli — search jobs on LinkedIn (any country/region, plus
 
 USAGE
   bun run src/cli.ts search --location "<place>" [flags]
-  bun run src/cli.ts detail <id|url> [--format json|plain]
+  bun run src/cli.ts detail <id|url> [--single-request] [--format json|plain]
 
 SEARCH FLAGS
   --location, -l <text>   Location to search. REQUIRED. e.g. "Mumbai, Maharashtra, India",
@@ -71,7 +71,7 @@ const KNOWN_FLAGS: Record<string, Set<string>> = {
   search: new Set([
     "location", "query", "jobage", "jobage-minutes", "remote", "page", "limit", "format", "single-request", "help", "h",
   ]),
-  detail: new Set(["format", "help", "h"]),
+  detail: new Set(["format", "single-request", "help", "h"]),
 }
 
 async function main(): Promise<number> {
@@ -180,6 +180,10 @@ async function main(): Promise<number> {
   }
 
   if (cmd === "detail") {
+    if (flags["single-request"] !== undefined && flags["single-request"] !== true) {
+      process.stderr.write(JSON.stringify({ error: "--single-request takes no value", code: "BAD_ARG" }) + "\n")
+      return 1
+    }
     const id = (flags._ as string[])[1]
     if (!id) {
       process.stderr.write(JSON.stringify({ error: "detail requires an <id|url>", code: "NO_ID" }) + "\n")
@@ -189,6 +193,7 @@ async function main(): Promise<number> {
     const opts: DetailOpts = {
       id,
       format: (fmt === "plain" ? "plain" : "json") as DetailOpts["format"],
+      singleRequest: flags["single-request"] === true,
     }
     return runDetail(opts)
   }

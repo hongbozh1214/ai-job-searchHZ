@@ -2,14 +2,19 @@
 
 import csv
 import json
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import portal_catalog  # noqa: E402
 import scrape_state  # noqa: E402
+from state_lock import state_write_lock  # noqa: E402
 
 
 class ScrapeStateTests(unittest.TestCase):
@@ -53,6 +58,65 @@ class ScrapeStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "seen_url"):
             scrape_state.run_add([a, b], self.state, self.tracker)
         self.assertFalse(self.state.exists())
+
+    def test_concurrent_adds_both_persist(self):
+        first = self.entry("https://example.test/1", "First Engineer")
+        second = self.entry("https://example.test/2", "Second Engineer")
+        at_save = threading.Event()
+        let_save = threading.Event()
+        second_started = threading.Event()
+        save = scrape_state.save_state
+
+        def pause_first_write(path, doc):
+            if list(doc["seen"].values()) == [first]:
+                at_save.set()
+                if not let_save.wait(5):
+                    raise TimeoutError("first write did not resume")
+            save(path, doc)
+
+        def add_second():
+            second_started.set()
+            return scrape_state.run_add([second], self.state, self.tracker)
+
+        with patch.object(scrape_state, "save_state", side_effect=pause_first_write):
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                pending_first = workers.submit(scrape_state.run_add, [first], self.state, self.tracker)
+                try:
+                    self.assertTrue(at_save.wait(5))
+                    pending_second = workers.submit(add_second)
+                    self.assertTrue(second_started.wait(5))
+                    with self.assertRaises(TimeoutError):
+                        pending_second.result(timeout=0.25)
+                finally:
+                    let_save.set()
+                first_key, = pending_first.result(timeout=5)
+                second_key, = pending_second.result(timeout=5)
+        saved = json.loads(self.state.read_text())
+        self.assertEqual(saved["seen"], {first_key: first, second_key: second})
+
+    def test_rank_expiry_waits_and_reads_the_new_state(self):
+        old = {**self.entry("https://example.test/old"), "status": "ranked", "deadline": "2026-09-30"}
+        new = self.entry("https://example.test/new", "New Engineer")
+        self.state.parent.mkdir(exist_ok=True)
+        scrape_state.save_state(self.state, {"seen": {"old": old}})
+        tool = Path(scrape_state.__file__).with_name("rank_state.py")
+        command = [sys.executable, "-B", str(tool), "sweep", "--write", "--market", "europe",
+                   "--state", str(self.state), "--today", "2026-10-01"]
+
+        def expire():
+            return subprocess.run(command, capture_output=True, text=True, timeout=10)
+
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with state_write_lock(self.state):
+                pending = workers.submit(expire)
+                with self.assertRaises(TimeoutError):
+                    pending.result(timeout=0.25)
+                scrape_state.save_state(self.state, {"seen": {"old": old, "new": new}})
+            result = pending.result(timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["written"])
+        self.assertEqual(json.loads(self.state.read_text())["seen"],
+                         {"old": {**old, "status": "expired"}, "new": new})
 
     def test_distinct_known_urls_same_title_get_different_keys(self):
         first = self.entry("https://example.test/1")

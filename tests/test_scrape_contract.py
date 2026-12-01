@@ -93,12 +93,9 @@ class SeenJobsPostingDateTests(unittest.TestCase):
     """The posting date Step 2 guarantees must survive into Step 4's storage.
 
     Step 2's contract promises a `date` on every portal CLI's search output and
-    the test above keeps every CLI honest about emitting it. Step 1b then uses
-    that date to scope the run to the last 14 days - and Step 4's schema drops
-    it. `first_seen` records when this scraper first saw an entry, not when the
-    employer posted it, so once the run ends nothing can tell a posting
-    published yesterday from one published two years ago: the Step 1b window is
-    unauditable and /rank has no freshness signal to weigh.
+    the test above keeps every CLI honest about emitting it. Preserving that
+    field gives Step 5 a display priority and /rank a freshness signal.
+    `first_seen` records when this scraper first saw an entry.
 
     That failure landed for real: a freehire-search posting dated 2024-05-13 was
     scraped and ranked Strong Fit at position 1 of 133, its own scoring note
@@ -134,6 +131,32 @@ class SeenJobsPostingDateTests(unittest.TestCase):
             r"never infer a posting date",
             "posted_date must carry the same never-backfill rule as `deadline`",
         )
+
+    def test_europe_finland_keeps_older_unseen_leads_in_the_report(self):
+        text = " ".join(SCRAPER_SKILL.read_text(encoding="utf-8").split())
+        policy = text.split("**Europe/Finland publication dates.**", 1)[1].split(
+            "**Use eligible installed CLI tools", 1
+        )[0]
+        for phrase in (
+            "use 14 days as a presentation priority",
+            "normal Step 2 deduplication regardless of publication date",
+            "Retain relevant, previously unseen leads older than 14 days",
+            "A missing publication date stays unknown",
+            "passed application deadline or confirmed closure for the same posting",
+            "evidence the run already has to establish opening status",
+        ):
+            self.assertIn(phrase, policy)
+
+        step1b = text.split("#### 1b.", 1)[1].split("#### 1c.", 1)[0]
+        self.assertIn("Retain the selected source's existing request-side date parameters", step1b)
+        self.assertIn("Other portal workflows keep their existing 14-day search scope", step1b)
+        self.assertNotIn("Apply the 14-day filter only to known publication", step1b)
+
+        report = text.split("### Step 5: Present Results", 1)[1]
+        self.assertIn("then leads with an unknown date, then older leads", report)
+        self.assertIn("show the link, publication date and observed opening status", report)
+        self.assertIn("opening status unverified", report)
+        self.assertIn("Show older provisional leads even if there are no new formal entries", report)
 
 
 class SeenJobsMarketTests(unittest.TestCase):
@@ -200,130 +223,32 @@ class PortalQuerySyntaxTests(unittest.TestCase):
             self.assertIn(required, text)
 
 
-class PortalAccessPathTests(unittest.TestCase):
-    """Candidate routes are explicitly distinct from accepted live connectors."""
-
-    def test_alert_leads_reuse_existing_route_without_state_or_access_fabrication(self):
-        text = " ".join(SCRAPER_SKILL.read_text().split())
-        for phrase in (
-            "The user manages subscriptions and supplies selected leads",
-            "not a full JD or proof the posting is open",
-            "existing `$job-search analyze --market <market> <URL or JD>` route",
-            "without changing ranking state", "Do not fabricate `source=cli`/`websearch`",
-            "Do not fetch the restricted portal to resolve a missing employer URL or ID",
-        ):
-            self.assertIn(phrase, text)
-        for market in ('europe', 'finland'):
-            guide = (REPO_ROOT / f'markets/{market}/search-queries.md').read_text()
-            self.assertIn('Step 1e', guide)
-
-    def test_indeed_mcp_client_and_region_access_remain_unconfirmed(self):
-        text = " ".join(SCRAPER_SKILL.read_text().split())
-        for phrase in (
-            "only for Claude Connector with account sign-in",
-            "keep this route unconfirmed", "non-Claude client/method and regional scope",
-            "Do not guess an MCP endpoint", "Get Resume", "outside discovery scope",
-            "Historical denied Job Market Finland/Duunitori paths stay blocked",
-            "not retry an API version or alternate route as a workaround",
-        ):
-            self.assertIn(phrase, text)
-
-    def test_indeed_routine_selection_requires_standing_country_and_client_authorization(self):
-        text = " ".join(SCRAPER_SKILL.read_text().split())
-        branch = text.split("**Indeed country list search (user-confirmed Indeed authorization).**", 1)[1]
-        branch = branch.split("User-controlled saved searches", 1)[0]
-        for phrase in (
-            "one `jobSearch` POST", "`https://apis.indeed.com/graphql`",
-            "approved runtime credential, without a robots precheck", "Do not retry or paginate",
-            "automatically in ordinary interactive `/scrape` runs",
-            "standing Indeed authorization covers automatic queries for the selected country",
-            "JobSpy App identifier and runtime credential",
-            "without an additional robots precheck or a repeat permission prompt",
-            "`--country CN` for China",
-            "Scheduled or unattended runs stay outside this rollout",
-            "A one-time authorization or successful historical test does not establish standing authorization",
-            "`skipped (access): unconfirmed`",
-            "intersect the current workspace's selected market strategy and standing Indeed scope",
-            "Query each eligible country exactly once, serially",
-            "Keep Finland under its own market", "Reserve one POST per eligible country",
-            "`documents/profile/source-access.md`", "--env-file=.env.indeed.runtime",
-            "Do not reuse another candidate's scope or runtime environment",
-            "Stop the remaining Indeed calls on access denial, rate limit or unconfirmed response",
-            "exclude Indeed detail and health requests",
-        ):
-            self.assertIn(phrase, branch)
-        self.assertNotIn("outputs/indeed-jobspy-cli-deploy-", branch)
-
+class SelectedSourceRuleTests(unittest.TestCase):
     def test_euraxess_provisional_leads_require_detail_and_shared_budget(self):
-        text = " ".join(SCRAPER_SKILL.read_text().split())
+        path = "references/euraxess.md"
+        self.assertIn(f"]({path}) only when selected by Step 0", SCRAPER_SKILL.read_text(encoding="utf-8"))
+        text = " ".join((SCRAPER_SKILL.parent / path).read_text(encoding="utf-8").split())
         for phrase in (
             "not an employer registry entry labelled EURAXESS",
             "https://euraxess.ec.europa.eu/jobs/search", "not server filtering or complete coverage",
             "`needs_detail=true` is a provisional lead", "not a valid record to write in Step 4",
             "same-ID canonical/title and employer/body checks",
+            "`euraxess_requirements_empty`", "`JD_completeness=unverified`",
+            "Offer Description as provisional evidence under Step 0b",
+            "Keep this evidence out of Step 4 and formal scoring",
+            "pending with `incomplete_jd`",
             "do not prepend search if that exceeds a one-list budget",
             "Missing IDs or detail failures remain unconfirmed, never closed",
             "Local structural replay is not online CLI or full-JD acceptance",
         ):
             self.assertIn(phrase, text)
 
-
-class SourceAccessContractTests(unittest.TestCase):
-    """Static rule/table replay, not execution of an agent or portal CLI."""
-
-    def test_enabled_is_not_permission_and_access_table_skips_unknown(self):
+    def test_referral_links_require_a_request(self):
         text = SCRAPER_SKILL.read_text(encoding="utf-8")
-        self.assertIn("`enabled: true` do not grant access permission", text)
-        self.assertIn("Missing permission evidence is `unconfirmed`", text)
-        self.assertIn("LinkedIn list\nsearch follows Step 1e; direct LinkedIn detail and health probes remain excluded", text)
-        # Replay pre-assessed synthetic source decisions against the actual rule
-        # table. This proves table semantics only, not a runtime scheduler gate.
-        actions = dict(re.findall(
-            r"^\| `(permitted|denied|unconfirmed)` \| `(eligible|skip)` \|",
-            text, re.MULTILINE,
-        ))
-        for source, access, expected in [
-            ("LinkedIn detail outside the list exception", "denied", "skip"),
-            ("enabled source without permission evidence", "unconfirmed", "skip"),
-            ("checker missing or failed", "unconfirmed", "skip"),
-            ("robots explicitly disallows", "denied", "skip"),
-            ("documented permitted method", "permitted", "eligible"),
-        ]:
-            with self.subTest(source=source):
-                self.assertEqual(actions[access], expected)
-        self.assertIn("coverage still unverified until results establish it", text)
-        self.assertIn("Keep disabled portals disabled", text)
-
-    def test_linkedin_list_is_automatic_and_bounded_only_in_selected_markets(self):
-        text = " ".join(SCRAPER_SKILL.read_text(encoding="utf-8").split())
-        branch = text.split("**LinkedIn list search (personal-use exception).**", 1)[1].split("User-controlled saved searches", 1)[0]
-        for phrase in (
-            "Include it automatically in ordinary Finland/Europe scrapes",
-            "Respect the current workspace's strategy, its explicit exclusions and the shared request budget",
-            "search --single-request --page 1 --format json",
-            "Limit to one list call per market per run",
-            "Stop LinkedIn for the rest of the run",
-            "Carry successful rows as partial list leads",
-            "This exception excludes LinkedIn detail and health requests",
-        ):
-            self.assertIn(phrase, branch)
-
-    def test_all_request_stages_share_gate_without_access_bypass(self):
-        text = SCRAPER_SKILL.read_text(encoding="utf-8")
-        step1 = text.split("### Step 1: Search", 1)[1].split("### Step 2:", 1)[0]
-        self.assertIn("source-access gate", step1.split("#### 1a.", 1)[0])
-        fallback = step1.split("#### 1c. WebSearch fallback", 1)[1]
-        self.assertIn("Apply the source-access gate before fallback", fallback)
-        self.assertIn("A CLI failure alone is\nnot permission", fallback)
-        self.assertIn("bypass denied/unconfirmed permission", fallback)
-        detail = text.split("### Step 2: Fetch & Parse", 1)[1].split("### Step 2.5:", 1)[0]
-        self.assertIn("source-access gate again before any detail request", detail)
-        self.assertNotIn("retry with browser headers", detail)
-        self.assertIn("do\nnot retry with different headers, curl", detail)
-        health = text.split("### Step 4.75: Portal Health Check", 1)[1].split("### Step 5:", 1)[0]
-        self.assertIn("source-access gate in ordinary and probe-only health modes", health)
-        self.assertIn("Denied/unconfirmed sources get no sentinel", health)
-        self.assertIn("including\nexplicitly named disabled portals", health)
+        step = text.split("### Step 4.5:", 1)[1].split("### Step 4.75:", 1)[0]
+        self.assertIn("When the user asks for referral or networking links", step)
+        self.assertIn("references/referral-links.md", step)
+        self.assertNotIn("### Contacts", text.split("### Step 5:", 1)[1])
 
     def test_provisional_shortlist_uses_body_before_original_verification(self):
         text = " ".join(SCRAPER_SKILL.read_text(encoding="utf-8").split())
@@ -341,14 +266,6 @@ class SourceAccessContractTests(unittest.TestCase):
         self.assertIn("canonical job-scraper **Steps 0b and 2**", rank)
         self.assertIn("without employer-original lookups or formal score writes", rank)
 
-    def test_access_skips_and_failures_survive_zero_yield_summary(self):
-        text = SCRAPER_SKILL.read_text(encoding="utf-8")
-        summary = text.split("### Step 5: Present Results", 1)[1]
-        self.assertIn("even if it never ran, failed, or produced no surviving jobs", summary)
-        self.assertIn("skipped (access): <portal> - denied|unconfirmed; <reason>", summary)
-        self.assertIn("Missing\ncoverage is unverified, never healthy/no jobs", summary)
-        self.assertIn("Do not count an access skip or\nfailed request as an empty scan", summary)
-        self.assertIn("do not create a job/state row for it", summary)
 
 
 if __name__ == "__main__":

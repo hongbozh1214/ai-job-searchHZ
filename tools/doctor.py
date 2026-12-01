@@ -11,8 +11,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+try:
+    from .portal_catalog import catalog, inside
+except ImportError:  # Direct invocation: python3 tools/doctor.py
+    from portal_catalog import catalog, inside
+
 
 ROOT = Path(__file__).resolve().parent.parent
+JOB_SEARCH_SKILL = "skills/job-search/SKILL.md"
+WORKSPACE_ALIASES = {"memory", "DREAMS.md"}
+SUPPORTED_ATS = {"generic", "greenhouse", "lever", "smartrecruiters", "oracle",
+                 "workday", "ashby", "successfactors"}
 PERSONAL_DIRS = (
     "documents/profile", "documents/cv", "documents/linkedin", "documents/diplomas",
     "documents/references", "documents/projects", "documents/postings",
@@ -41,28 +50,54 @@ def report(level, subject, detail):
     return level == "FAIL"
 
 
-def executable(name):
+def executable(name, required=True):
     path = shutil.which(name)
     if path:
         return report("OK", name, path)
-    return report("FAIL", name, f"missing from PATH; install {name} in this agent's container")
+    detail = ("required for job search" if required else "needed for PDF applications in this environment")
+    return report("FAIL" if required else "WARN", name, f"missing from PATH; {detail}")
 
 
-def local_skills(root):
+def workspace_root(project):
+    """Recognize the deployed child layout only by its exact .agents link."""
+    if project.name == "ai-job-search" and (project / ".agents").is_symlink():
+        parent_agents = project.parent / ".agents"
+        if parent_agents.is_dir() and not parent_agents.is_symlink():
+            if (project / ".agents").resolve() == parent_agents:
+                return project.parent
+    return project
+
+
+def local_skills(project, workspace):
     failed = False
-    for skill in [root / "skills/job-search/SKILL.md", *sorted((root / ".agents/skills").glob("*/SKILL.md"))]:
-        if not skill.is_file():
-            failed |= report("FAIL", "local skill", f"missing {skill.relative_to(root)}")
-        else:
-            report("OK", "local skill", str(skill.relative_to(root)))
-    if not (root / ".agents/skills").is_dir():
-        failed |= report("FAIL", "portal skills", "missing .agents/skills")
+    try:
+        router = inside(workspace / JOB_SEARCH_SKILL, workspace)
+        if not router.is_file() or (project / JOB_SEARCH_SKILL).resolve(strict=True) != router:
+            raise ValueError("different router")
+        report("OK", "local skill", JOB_SEARCH_SKILL)
+    except (OSError, ValueError, RuntimeError):
+        failed |= report("FAIL", "local skill", "workspace and project must expose the same job-search skill")
+    try:
+        portals = catalog(workspace)
+        if not portals:
+            raise ValueError("no portal skills found")
+        for portal in portals:
+            report("OK", "portal skill", f"{portal['name']} ({'enabled' if portal['enabled'] else 'disabled'})")
+    except (OSError, ValueError, RuntimeError) as exc:
+        failed |= report("FAIL", "portal skills", str(exc))
     return failed
 
 
-def private_paths(root):
+def private_paths(root, workspace=None):
     """Reject private paths whose symlinks lead into another checkout."""
     checkout = root.resolve(strict=True)
+    workspace = (workspace or root).resolve(strict=True)
+    aliases = set()
+    if workspace != checkout:
+        for name in WORKSPACE_ALIASES:
+            path = checkout / name
+            if path.is_symlink() and path.resolve() == workspace / name:
+                aliases.add(name)
     paths = list(PERSONAL_DIRS) + list(PERSONAL_FILES) + ["cv", "cover_letters"]
     scan_paths = list(PERSONAL_DIRS) + ["cv", "cover_letters"]
     for market in ("china", "europe", "finland"):
@@ -76,36 +111,45 @@ def private_paths(root):
         for part in (path, *path.parents):
             if part == root.parent:
                 break
-            if part.is_symlink() and not part.resolve().is_relative_to(checkout):
+            if part.is_symlink() and not part.resolve().is_relative_to(checkout) and name not in aliases:
                 failed |= report("FAIL", "private path isolation", f"{name} resolves outside this checkout")
                 break
     for name in scan_paths:
         directory = root / name
-        if not directory.is_dir() or not directory.resolve().is_relative_to(checkout):
+        boundary = workspace / name if name in aliases else checkout
+        if not directory.is_dir() or not directory.resolve().is_relative_to(boundary):
             continue
         for current, dirs, files in os.walk(directory, followlinks=False):
             for child in (Path(current) / entry for entry in dirs + files):
-                if child.is_symlink() and not child.resolve().is_relative_to(checkout):
+                if child.is_symlink() and not child.resolve().is_relative_to(boundary):
                     failed |= report("FAIL", "private path isolation", f"a link within {name} resolves outside this checkout")
     if not failed:
-        report("OK", "private path isolation", "known profile and state paths stay in this checkout")
+        report("OK", "private path isolation", "known profile and state paths stay within their project or workspace boundary")
     return failed
 
 
 def tracked_private_files(root):
     """An ignored personal file already in the Git index is still publishable."""
     try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root,
+                             capture_output=True, check=True, timeout=15)
+        if Path(os.fsdecode(top.stdout.rstrip(b"\n"))).resolve() != root.resolve():
+            return report("FAIL", "private Git index", "this project has no independent Git index")
         result = subprocess.run(["git", "ls-files", "--cached", "-z", "--full-name"],
                                 cwd=root, capture_output=True, check=True, timeout=15)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return report("FAIL", "private Git index", "cannot inspect tracked files in this checkout")
 
     configured = os.environ.get("COMPANY_PAGES_REGISTRY")
-    registry_path = (Path(configured).expanduser() if configured else root / "company_pages.json")
-    if not registry_path.is_absolute():
-        registry_path = root / registry_path
-    registry_name = (registry_path.relative_to(root).as_posix()
-                     if registry_path.is_relative_to(root) else None)
+    registry_names = set()
+    if configured:
+        registry_path = root / Path(configured).expanduser()
+        try:
+            for path in (registry_path, registry_path.resolve()):
+                if path.is_relative_to(root):
+                    registry_names.add(path.relative_to(root).as_posix())
+        except (OSError, RuntimeError):
+            return report("FAIL", "private Git index", "cannot resolve the configured registry")
 
     def personal(name):
         path = Path(name)
@@ -113,7 +157,7 @@ def tracked_private_files(root):
             return False
         if path.name == ".env" or path.name.startswith(".env."):
             return True
-        if name in PERSONAL_FILES or name == registry_name or any(path == Path(d) or path.is_relative_to(d) for d in PERSONAL_DIRS):
+        if name in PERSONAL_FILES or name in registry_names or any(path == Path(d) or path.is_relative_to(d) for d in PERSONAL_DIRS):
             return True
         if len(path.parts) >= 4 and path.parts[0] == "markets" and path.parts[1] in ("china", "europe", "finland") and path.parts[2] == "jobs":
             return True
@@ -147,7 +191,7 @@ def optional_dependencies():
         report("WARN", "Chinese fonts", "cannot query fontconfig; verify a CJK font manually")
 
 
-def runtime_skill(agent, root):
+def runtime_skill(agent, root, workspace=None):
     if not agent:
         report("WARN", "OpenClaw discovery", "pass --agent ID to check the configured agent workspace")
         return False
@@ -179,12 +223,12 @@ def runtime_skill(agent, root):
                 ))
             )
 
-        checkout = root.resolve(strict=True)
+        workspace = (workspace or root).resolve(strict=True)
         data = query("list")
         if not isinstance(data, dict) or not data.get("workspaceDir"):
             return report("FAIL", "OpenClaw discovery", "runtime did not report workspaceDir; cannot verify isolation")
-        if runtime_path(data["workspaceDir"]) != checkout:
-            return report("FAIL", "OpenClaw discovery", f"agent {agent} workspace does not match this checkout; check --agent ID and its workspace setting")
+        if runtime_path(data["workspaceDir"]) != workspace:
+            return report("FAIL", "OpenClaw discovery", f"agent {agent} workspace does not match this project layout; check --agent ID")
         entries = data.get("skills", [])
         if not isinstance(entries, list):
             raise ValueError("skills list returned an unexpected JSON shape")
@@ -203,28 +247,33 @@ def runtime_skill(agent, root):
             raise ValueError("unexpected skill detail")
         if not available(detail):
             return report("FAIL", "OpenClaw discovery", f"job-search is unavailable to agent {agent}")
-        expected = (checkout / "skills/job-search/SKILL.md").resolve(strict=True)
-        if not expected.is_relative_to(checkout) or not expected.is_file():
-            return report("FAIL", "OpenClaw discovery", "local job-search entry point must be a file inside this checkout")
+        expected = inside(workspace / JOB_SEARCH_SKILL, workspace)
+        if not expected.is_file() or (root / JOB_SEARCH_SKILL).resolve(strict=True) != expected:
+            return report("FAIL", "OpenClaw discovery", "project must expose the same job-search entry point as its workspace")
         if runtime_path(detail.get("filePath")) != expected:
             return report("FAIL", "OpenClaw discovery", "job-search resolves outside this checkout's entry point; check skill overrides")
-        return report("OK", "OpenClaw discovery", f"agent {agent} workspace and job-search path match this checkout")
+        return report("OK", "OpenClaw discovery", f"agent {agent} workspace and job-search path match this project layout")
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         # Don't print command output: OpenClaw may include personal workspace paths.
         return report("FAIL", "OpenClaw discovery", f"unable to query agent {agent} ({type(exc).__name__})")
 
 
-def registry(root):
+def registry(root, workspace=None):
+    workspace = workspace or root
     configured = os.environ.get("COMPANY_PAGES_REGISTRY")
-    path = Path(configured).expanduser() if configured else root / "company_pages.json"
-    if configured and not path.is_absolute():
-        path = root / path
-    if not path.resolve().is_relative_to(root.resolve()):
-        return report("FAIL", "company registry", "registry resolves outside this checkout; use a per-agent registry")
-    if not path.is_file():
-        report("WARN", "company registry", "absent; create a personal company_pages.json to use company-pages-search")
-        return False
+    project_registry = root / "company_pages.json"
+    path = root / Path(configured).expanduser() if configured else workspace / "company_pages.json"
     try:
+        if not path.resolve().is_relative_to(root.resolve()):
+            if not configured and workspace != root and not path.exists() and not path.is_symlink() and not project_registry.exists():
+                return report("WARN", "company registry", "absent; configure a per-project registry before company search")
+            return report("FAIL", "company registry", "CLI registry does not resolve inside this project; check the workspace link or COMPANY_PAGES_REGISTRY")
+        if not configured and path.resolve() != project_registry.resolve():
+            return report("FAIL", "company registry", "CLI default must resolve to project company_pages.json")
+        if not path.is_file():
+            if path.is_symlink() or (project_registry.exists() and not configured):
+                return report("FAIL", "company registry", "CLI registry is missing or its link is broken")
+            return report("WARN", "company registry", "absent; configure a per-project registry before company search")
         entries = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(entries, list):
             raise ValueError("expected a JSON array")
@@ -234,10 +283,10 @@ def registry(root):
         for entry in entries:
             if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) and entry[key].strip() for key in ("name", "careers_url", "ats")):
                 raise ValueError("each entry needs name, careers_url and ats strings")
-            if entry["ats"] not in ("greenhouse", "lever", "smartrecruiters", "oracle", "generic"):
+            if entry["ats"] not in SUPPORTED_ATS:
                 raise ValueError("unsupported ats value")
-            if entry["ats"] != "generic" and (not isinstance(entry.get("ats_id"), str) or not entry["ats_id"].strip()):
-                raise ValueError("non-generic ATS entries require a nonempty ats_id")
+            if entry["ats"] not in ("generic", "workday") and (not isinstance(entry.get("ats_id"), str) or not entry["ats_id"].strip()):
+                raise ValueError("ATS entries using a board or tenant ID require a nonempty ats_id")
             if entry["ats"] == "oracle" and (len(entry["ats_id"].split("|")) != 2 or
                                               not all(part.strip() for part in entry["ats_id"].split("|"))):
                 raise ValueError("Oracle ats_id requires host|siteNumber")
@@ -245,26 +294,37 @@ def registry(root):
                 raise ValueError("example employer still present")
         report("OK", "company registry", f"{len(entries)} employer(s) in personal registry")
         return False
-    except (OSError, UnicodeError, ValueError) as exc:
-        return report("FAIL", "company registry", f"invalid personal registry ({exc}); no employer details printed")
+    except (OSError, RuntimeError, UnicodeError, json.JSONDecodeError):
+        return report("FAIL", "company registry", "cannot read or parse the personal registry")
+    except ValueError as exc:
+        return report("FAIL", "company registry", str(exc))
 
 
 def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", help="OpenClaw agent ID for runtime skill discovery")
+    parser.add_argument("--require-application-tools", action="store_true",
+                        help="fail when a LaTeX engine is missing (needed for PDF applications)")
     args = parser.parse_args(argv)
+    root = root.resolve(strict=True)
     print("Read-only workspace check (run once per checkout/agent)")
+    try:
+        workspace = workspace_root(root)
+    except (OSError, RuntimeError):
+        report("FAIL", "workspace layout", "unable to resolve .agents link")
+        return 1
+    report("OK", "workspace layout", "standalone checkout" if workspace == root else "workspace with ai-job-search child")
     failed = False
     failed |= executable("python3")
     failed |= executable("bun")
-    failed |= executable("lualatex")
-    failed |= executable("xelatex")
-    failed |= local_skills(root)
-    failed |= private_paths(root)
+    failed |= executable("lualatex", args.require_application_tools)
+    failed |= executable("xelatex", args.require_application_tools)
+    failed |= local_skills(root, workspace)
+    failed |= private_paths(root, workspace)
     failed |= tracked_private_files(root)
     optional_dependencies()
-    failed |= runtime_skill(args.agent, root)
-    failed |= registry(root)
+    failed |= runtime_skill(args.agent, root, workspace)
+    failed |= registry(root, workspace)
     print("Result: FAIL" if failed else "Result: OK (review WARN items above)")
     return 1 if failed else 0
 

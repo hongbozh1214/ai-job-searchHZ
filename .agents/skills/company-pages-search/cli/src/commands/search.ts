@@ -1,5 +1,6 @@
 import { fetchAshbyList } from "../ashby.js"
-import { loadRegistry, matchesFilters, applyLocationsFilter, writeCaughtError, writeError, type NormalizedJob, type RegistryEntry } from "../helpers.js"
+import { fetchSuccessFactorsList } from "../successfactors.js"
+import { loadRegistry, matchesFilters, applyLocationsFilter, finlandLocationStatus, isFinlandFilter, SourceRequestError, writeCaughtError, writeError, type NormalizedJob, type RegistryEntry } from "../helpers.js"
 import { fetchWorkdayList } from "../workday.js"
 import { fetchWorkInFinland } from "../work-in-finland.js"
 import { fetchEuraxessList } from "../euraxess.js"
@@ -18,7 +19,7 @@ export interface SearchOpts {
   format: "json" | "table" | "plain"
 }
 
-async function fetchEntry(entry: RegistryEntry, workdayDeps: Parameters<typeof fetchWorkdayList>[2] = {}): Promise<{ jobs: NormalizedJob[]; coverage?: unknown }> {
+async function fetchEntry(entry: RegistryEntry, workdayDeps: Parameters<typeof fetchWorkdayList>[2] = {}): Promise<{ jobs: NormalizedJob[]; coverage?: unknown; error?: string }> {
   switch (entry.ats) {
     case "greenhouse":
       return { jobs: await fetchGreenhouse(entry) }
@@ -32,12 +33,20 @@ async function fetchEntry(entry: RegistryEntry, workdayDeps: Parameters<typeof f
       const scan = await fetchAshbyList(entry.name, entry.ats_id, workdayDeps)
       return { jobs: applyLocationsFilter(scan.jobs, entry), coverage: {company: entry.name, status: scan.coverage, reason: scan.reason, requests: scan.requests, scope: scan.scope} }
     }
+    case "successfactors": {
+      const scan = await fetchSuccessFactorsList(entry, workdayDeps)
+      return { jobs: applyLocationsFilter(scan.jobs, entry), coverage: { company: entry.name, ...scan.coverage },
+        error: scan.coverage.reason !== 'public_search_pages_read' ? scan.coverage.reason : undefined }
+    }
     case "workday": {
       const scan = await fetchWorkdayList(entry.name, entry.careers_url, workdayDeps)
       return { jobs: applyLocationsFilter(scan.jobs.map(j => ({ ...j, source_ats: "workday" as const })), entry), coverage: {company: entry.name, status: scan.coverage, reason: scan.reason, requests: scan.requests} }
     }
     case "generic": {
-      if (!isVttBoard(entry.careers_url)) return { jobs: await fetchGeneric(entry) }
+      if (!isVttBoard(entry.careers_url)) {
+        const jobs = await fetchGeneric(entry, workdayDeps)
+        return { jobs, coverage: { company: entry.name, status: "partial", reason: "generic_careers_page_only" } }
+      }
       const scan = await fetchVttList(entry.name, entry.careers_url, workdayDeps)
       return { jobs: applyLocationsFilter(scan.jobs, entry), coverage: {company: entry.name, status: scan.coverage, reason: scan.reason, requests: scan.requests} }
     }
@@ -45,7 +54,7 @@ async function fetchEntry(entry: RegistryEntry, workdayDeps: Parameters<typeof f
       // A typo'd ats used to fall through to the generic scraper, which returns
       // nothing for a JS portal — so "greenhose" read as "no openings" forever.
       throw new Error(
-        `"${entry.name}" declares unknown ats "${entry.ats}" - expected greenhouse, lever, smartrecruiters, oracle, workday, ashby or generic [config_error]`,
+        `"${entry.name}" declares unknown ats "${entry.ats}" - expected greenhouse, lever, smartrecruiters, oracle, workday, ashby, successfactors or generic [config_error]`,
       )
   }
 }
@@ -55,9 +64,9 @@ function renderTable(jobs: NormalizedJob[]): string {
   const rows = jobs.map((j) => {
     const company = (j.company || "").slice(0, 22).padEnd(22)
     const title = (j.title || "").slice(0, 42).padEnd(42)
-    const loc = (j.location || "—").slice(0, 20).padEnd(20)
+    const loc = (j.location_scope === "finland_unverified" ? "? " : "") + (j.location || "—")
     const ats = j.source_ats.padEnd(15)
-    return `${company} ${title} ${loc} ${ats}`
+    return `${company} ${title} ${loc.slice(0, 20).padEnd(20)} ${ats}`
   })
   const header =
     "COMPANY".padEnd(22) + " " + "TITLE".padEnd(42) + " " + "LOCATION".padEnd(20) + " ATS"
@@ -85,7 +94,7 @@ export async function runSearch(opts: SearchOpts, workdayDeps: Parameters<typeof
 
     const results = await Promise.allSettled(entries.map((e) => fetchEntry(e, workdayDeps)))
     let jobs: NormalizedJob[] = []
-    const errors: { company: string; error: string }[] = []
+    const errors: { company: string; error: string; failure_class?: string; retry_after?: string | null }[] = []
     const coverage: unknown[] = []
     if (sourceScan) {
       jobs.push(...sourceScan.jobs)
@@ -97,8 +106,19 @@ export async function runSearch(opts: SearchOpts, workdayDeps: Parameters<typeof
       if (r.status === "fulfilled") {
         jobs.push(...r.value.jobs)
         if (r.value.coverage) coverage.push(r.value.coverage)
+        if (r.value.error) errors.push({ company: entries[i].name, error: r.value.error })
       } else {
-        errors.push({ company: entries[i].name, error: r.reason instanceof Error ? r.reason.message : String(r.reason) })
+        const company = entries[i].name
+        const error = r.reason instanceof Error ? r.reason.message : String(r.reason)
+        if (r.reason instanceof SourceRequestError) {
+          const failure = r.reason.failureClass
+          const retry_after = r.reason.retryAfter
+          const status = failure === "rate_limited" ? "rate_limited" : failure === "bot_blocked" ? "blocked" : "unknown"
+          errors.push({ company, error, failure_class: failure, retry_after })
+          coverage.push({ company, status, reason: failure, retry_after })
+        } else {
+          errors.push({ company, error })
+        }
       }
     })
 
@@ -106,6 +126,12 @@ export async function runSearch(opts: SearchOpts, workdayDeps: Parameters<typeof
     // those records with the registry branch's literal title filter.
     const serverQuery = opts.source === "work-in-finland" || opts.source === "eures" || opts.source === "indeed"
     jobs = jobs.filter((j) => matchesFilters(j, serverQuery ? undefined : opts.query, opts.location))
+    if (opts.location && isFinlandFilter(opts.location)) {
+      jobs = jobs.map(job => {
+        const status = finlandLocationStatus(job)
+        return status === "outside_finland" ? job : { ...job, location_scope: status }
+      })
+    }
     if (opts.limit !== undefined && opts.limit >= 0) jobs = jobs.slice(0, opts.limit)
 
     if (opts.format === "table") {
@@ -114,7 +140,7 @@ export async function runSearch(opts: SearchOpts, workdayDeps: Parameters<typeof
     } else if (opts.format === "plain") {
       process.stdout.write(
         jobs
-          .map((j) => `${j.title}\n  ${j.company} · ${j.location || "—"} · ${j.source_ats}\n  ${j.url}`)
+          .map((j) => `${j.title}\n  ${j.company} · ${j.location || "—"}${j.location_scope === "finland_unverified" ? " (Finland location unverified)" : ""} · ${j.source_ats}\n  ${j.url}`)
           .join("\n\n") + "\n",
       )
       if (errors.length || coverage.length) process.stderr.write(JSON.stringify({ warnings: errors, coverage }) + "\n")

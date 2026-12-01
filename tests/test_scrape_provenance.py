@@ -100,7 +100,7 @@ class TestRecencyFallback(unittest.TestCase):
             "the fallback is filtering results by their `date` field after the call",
         )
         self.assertIn(
-            "a sort is not a filter",
+            "`--order PublicationDate` only sorts",
             text,
             "the instruction must stop presenting --order (a sort) as interchangeable with a filter",
         )

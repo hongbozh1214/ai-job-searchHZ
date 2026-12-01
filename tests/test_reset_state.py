@@ -54,6 +54,20 @@ class ResetStateTests(unittest.TestCase):
         self.assertTrue((self.root / ".gitignore").exists())
         self.assertFalse((self.root / "documents/profile/private.md").exists())
 
+    def test_full_reset_preserves_the_job_state_lock(self):
+        state = self.root / reset_state.STATE
+        with (self.root / ".gitignore").open("a", encoding="utf-8") as rules:
+            rules.write("job_scraper/seen_jobs.json\njob_scraper/.seen_jobs.json.lock\n")
+        with reset_state.state_write_lock(state):
+            state.write_text('{"seen": {}}', encoding="utf-8")
+        lock = reset_state.lock_path(state)
+        before = lock.stat().st_ino
+        code, actual = self.run_reset("--execute", "--confirm", "RESET")
+        self.assertEqual(code, 0)
+        self.assertIn("job_scraper/seen_jobs.json", actual["files"])
+        self.assertFalse(state.exists())
+        self.assertEqual(lock.stat().st_ino, before)
+
     def test_nonignored_file_aborts_without_partial_deletion(self):
         (self.root / ".gitignore").write_text("job_search_tracker.csv\n", encoding="utf-8")
         code, preview = self.run_reset("--execute", "--confirm", "RESET")

@@ -5,8 +5,8 @@
 1. Direct employer career pages and installed company-ATS skills.
 2. EURES for EU/EEA/Swiss mobility and vacancies.
 3. EURAXESS for research and university roles when the user selects that sector.
-4. LinkedIn and Indeed as user-controlled discovery leads, or an expressly
-   approved interface; installation/enabled is not automated-access permission.
+4. LinkedIn and eligible Indeed country lists in normal interactive runs, under
+   the shared scraper's dedicated Step 1e rules.
 5. Remote boards installed in the workspace, restricted to Europe-compatible locations and time zones.
 6. Country-specific public services or portal skills only for countries included in the run.
 
@@ -24,11 +24,10 @@ deployed source support. Its `/jobs` introduction is not a list scan.
 Priority employers are search preferences, not an employer allowlist; follow
 canonical Step 0a/1 for broader market keyword discovery under the shared budget.
 
-For LinkedIn/Indeed follow canonical job-scraper Step 1e: selected user-provided
-employer URLs/JDs use the existing analyze route; alerts are not an installed
-mailbox collector or full JD. Indeed's documented Claude-only MCP is not verified
-for OpenClaw. Do not schedule restricted direct scraping or assume licensed
-access from an API key. Freehire is excluded from this user's repair priorities.
+For LinkedIn/Indeed follow canonical Step 1e for list selection and Step 2 to
+resolve promising leads to the employer's original posting and count JD readiness.
+User-provided employer URLs/JDs use the existing analyze route. Indeed's Claude
+MCP is a separate path. Freehire is excluded from this user's repair priorities.
 
 ## Query patterns
 

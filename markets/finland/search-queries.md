@@ -5,8 +5,8 @@
 1. Direct employer and university career pages; installed company-ATS skills.
 2. Job Market Finland (`tyomarkkinatori.fi`) and Work in Finland (`workinfinland.com`).
 3. EURAXESS and Academic Positions for research and university roles.
-4. LinkedIn/Indeed user-controlled discovery leads and eligible Duunitori/Jobly
-   methods for broader coverage; keep denied or unconfirmed methods skipped.
+4. LinkedIn and eligible Indeed Finland lists in normal interactive runs under
+   Step 1e, plus eligible Duunitori/Jobly methods.
 5. `valtiolle.fi` for central government and `kuntarekry.fi` for municipal/wellbeing-services roles when relevant.
 6. Targeted searches of employers and sectors explicitly selected during setup.
 
@@ -29,10 +29,10 @@ EURAXESS job lists use `https://euraxess.ec.europa.eu/jobs/search`, not the
 introduction at `/jobs`. Follow canonical Step 1f only when that CLI branch is
 deployed and permitted; one-page client filtering is not a full Finland scan.
 
-For LinkedIn/Indeed and manually selected Duunivahti leads, follow canonical
-job-scraper Step 1e; this guide does not authorize scraping, mailbox access or
-subscriptions. Indeed's documented Claude-only MCP is not verified for
-OpenClaw. Job Market Finland's previously denied list API and Duunitori's denied
+For LinkedIn/Indeed follow canonical Step 1e for list selection and Step 2 to
+resolve promising leads to the employer's original posting and count JD readiness.
+Manually selected Duunivahti leads follow Step 1e. Indeed's Claude MCP is a
+separate path. Job Market Finland's previously denied list API and Duunitori's denied
 paths stay blocked until a separately documented permitted method is available;
 do not substitute API versions or clients to retry them.
 

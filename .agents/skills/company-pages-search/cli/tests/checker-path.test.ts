@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSyn
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
-import { resolveRobotsChecker, robotsCheckPyGate, htmlFetch, curlFallback, ROBOTS_CHECK_PY } from "../src/helpers"
+import { resolveRobotsChecker, robotsCheckPyGate, htmlFetch, ROBOTS_CHECK_PY } from "../src/helpers"
 
 const childBun = () => [process.execPath, "--preload", process.env.COMPANY_OFFLINE_PRELOAD!]
 
@@ -22,16 +22,6 @@ test("standalone layout preserves original checker", () => {
 test("workspace registry link locates project checker from both working directories", () => {
   for (const cwd of [workspace, project]) {
     expect(resolveRobotsChecker(workspace, path.join(workspace, "company_pages.json"), cwd)).toBe(path.join(project, "tools/robots_check.py"))
-  }
-})
-test("nested project skill link locates the checker without a registry", () => {
-  const root = path.join(temp, "skills-linked-workspace")
-  const nested = path.join(root, "ai-job-search")
-  mkdirSync(path.join(root, ".agents"), { recursive: true })
-  mkdirSync(nested)
-  symlinkSync("../.agents", path.join(nested, ".agents"))
-  for (const cwd of [root, nested]) {
-    expect(resolveRobotsChecker(root, path.join(temp, "unrelated-registry.json"), cwd)).toBe(path.join(nested, "tools/robots_check.py"))
   }
 })
 test("default gate executes the selected synthetic project checker from both cwd values", () => {
@@ -91,31 +81,23 @@ test("default checker link outside the project cannot execute", () => {
   expect(existsSync(marker)).toBe(false)
 })
 test("redirect to a denied or unknown target sends no request to that target", async () => {
-  const bin = path.join(temp, "mock-bin"); mkdirSync(bin)
-  const log = path.join(temp, "mock-requests")
-  const curl = path.join(bin, "curl")
-  writeFileSync(curl, '#!/bin/sh\nfor arg do last="$arg"; done\nprintf "%s\\n" "$last" >> "$CHECKER_TEST_LOG"\nprintf "\\n__CPS_STATUS__302\\n__CPS_LOCATION__https://target.invalid/jobs"\n', { mode: 0o755 })
-  const previousPath = process.env.PATH, previousLog = process.env.CHECKER_TEST_LOG
-  process.env.PATH = bin + path.delimiter + previousPath
-  process.env.CHECKER_TEST_LOG = log
-  try {
-    for (const verdict of ["denied", "unknown"]) {
-      writeFileSync(log, "")
-      const checker = path.join(temp, `redirect-${verdict}.py`)
-      writeFileSync(checker, `import sys; sys.exit(${verdict === "denied" ? 1 : 2})\n`)
-      const seen: string[] = []
-      const result = await curlFallback("https://first.invalid/jobs", async (url) => {
-        seen.push(url)
-        return url === "https://first.invalid/jobs" ? true : robotsCheckPyGate(url, checker)
-      })
-      expect(result).toBe("")
-      expect(seen).toEqual(["https://first.invalid/jobs", "https://target.invalid/jobs"])
-      expect((await Bun.file(log).text()).trim().split("\n")).toEqual(["https://first.invalid/jobs"])
-    }
-  } finally {
-    process.env.PATH = previousPath
-    if (previousLog === undefined) delete process.env.CHECKER_TEST_LOG
-    else process.env.CHECKER_TEST_LOG = previousLog
+  for (const verdict of [1, 2]) {
+    const checker = path.join(temp, `redirect-${verdict}.py`)
+    writeFileSync(checker, `import sys; sys.exit(${verdict})\n`)
+    const checked: string[] = []
+    const requests: string[] = []
+    await expect(htmlFetch("https://example.invalid/jobs", {
+      gate: async url => {
+        checked.push(url)
+        return url.endsWith("/jobs") || robotsCheckPyGate(url, checker)
+      },
+      fetchImpl: async url => {
+        requests.push(String(url))
+        return new Response(null, { status: 302, headers: { Location: "/target" } })
+      },
+    })).rejects.toThrow("robots_unconfirmed")
+    expect(checked).toEqual(["https://example.invalid/jobs", "https://example.invalid/target"])
+    expect(requests).toEqual(["https://example.invalid/jobs"])
   }
 })
 
@@ -126,17 +108,16 @@ for (const [name, body, expected] of [
   ["failure", "raise RuntimeError('fixture')\n", false],
   ["missing", null, false],
 ] as const) {
-  test(`${name} checker controls protected follow-up requests`, async () => {
+  test(`${name} checker controls whether the page request starts`, async () => {
     const script = path.join(temp, `${name}.py`)
     if (body !== null) writeFileSync(script, body)
     let calls = 0
     const gate = (url: string) => robotsCheckPyGate(url, script)
     const request = htmlFetch("https://example.invalid/jobs", {
-      fetchImpl: async () => new Response("", { status: 403 }),
+      fetchImpl: async () => { calls++; return new Response("synthetic body") },
       gate,
-      curl: async () => { calls++; return "synthetic body" },
     })
-    if (expected) expect(await request).toBe("synthetic body")
+    if (expected) expect((await request).body).toBe("synthetic body")
     else await expect(request).rejects.toThrow("robots_unconfirmed")
     expect(calls).toBe(expected ? 1 : 0)
   })

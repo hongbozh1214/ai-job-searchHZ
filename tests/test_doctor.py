@@ -34,6 +34,19 @@ class DoctorTests(unittest.TestCase):
                 path.write_text(json.dumps([{"name": "Acme", "careers_url": "https://careers.acme.test", "ats": "oracle", "ats_id": "missing-site"}]), encoding="utf-8")
                 self.assertTrue(doctor.registry(root))
 
+    def test_registry_accepts_deployed_ats_and_rejects_typos(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = root / "company_pages.json"
+            with patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+                for ats, token in (("workday", ""), ("ashby", "board"), ("successfactors", "site")):
+                    entry = {"name": "Acme", "careers_url": "https://careers.acme.test", "ats": ats, "ats_id": token}
+                    registry.write_text(json.dumps([entry]), encoding="utf-8")
+                    self.assertFalse(doctor.registry(root), ats)
+                entry["ats"] = "work_day"
+                registry.write_text(json.dumps([entry]), encoding="utf-8")
+                self.assertTrue(doctor.registry(root))
+
     def test_registry_cannot_point_to_another_candidates_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -71,6 +84,23 @@ class DoctorTests(unittest.TestCase):
             other.mkdir()
             (root / "memory" / "other").symlink_to(other, target_is_directory=True)
             self.assertTrue(doctor.private_paths(root))
+
+    def test_nested_workspace_aliases_keep_their_own_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            project = workspace / "ai-job-search"
+            project.mkdir()
+            (workspace / "memory").mkdir()
+            (project / "memory").symlink_to("../memory", target_is_directory=True)
+            (project / "DREAMS.md").symlink_to("../DREAMS.md")  # May not exist yet.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(doctor.private_paths(project, workspace))
+                (workspace / "memory" / "foreign").symlink_to("../../other-workspace/memory")
+                self.assertTrue(doctor.private_paths(project, workspace))
+                (workspace / "memory" / "foreign").unlink()
+                (project / "DREAMS.md").unlink()
+                (project / "DREAMS.md").symlink_to("../another-file.md")
+                self.assertTrue(doctor.private_paths(project, workspace))
 
     def test_all_personal_output_and_source_dirs_reject_another_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -130,6 +160,16 @@ class DoctorTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(doctor.tracked_private_files(root))
 
+    def test_outer_git_index_cannot_stand_in_for_the_project_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            project = workspace / "ai-job-search"
+            project.mkdir()
+            subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertTrue(doctor.tracked_private_files(project))
+            self.assertIn("no independent Git index", output.getvalue())
+
     def test_pdf_and_font_checks_only_warn_when_unavailable(self):
         output = io.StringIO()
         with patch("tools.doctor.importlib.util.find_spec", return_value=None), \
@@ -183,6 +223,46 @@ class RuntimeIsolationTests(unittest.TestCase):
         self.assertTrue(failed)
         self.assertIn("workspace does not match", output)
         self.assertEqual(len(calls), 1)
+
+    def test_nested_layout_uses_outer_router_and_inner_private_registry(self):
+        project = self.root / "ai-job-search"
+        project.mkdir()
+        portal = self.root / ".agents/skills/example-search/SKILL.md"
+        portal.parent.mkdir(parents=True)
+        portal.write_text("---\nname: example-search\nenabled: false\n---\n", encoding="utf-8")
+        (project / ".agents").symlink_to("../.agents", target_is_directory=True)
+        (project / "skills").symlink_to("../skills", target_is_directory=True)
+        (project / "company_pages.json").write_text("[]", encoding="utf-8")
+        with patch.dict("os.environ", {}, clear=True), contextlib.redirect_stdout(io.StringIO()) as output:
+            workspace = doctor.workspace_root(project)
+            self.assertEqual(workspace, self.root)
+            self.assertFalse(doctor.local_skills(project, workspace))
+            self.assertTrue(doctor.registry(project, workspace))  # The CLI cannot see the unlinked registry.
+            (workspace / "company_pages.json").symlink_to("ai-job-search/company_pages.json")
+            self.assertFalse(doctor.registry(project, workspace))
+            with (
+                patch("tools.doctor.shutil.which", return_value="/bin/openclaw"),
+                patch("tools.doctor.subprocess.run", side_effect=[
+                    Mock(stdout=json.dumps(self.inventory)), Mock(stdout=json.dumps(self.detail))
+                ]),
+            ):
+                self.assertFalse(doctor.runtime_skill("candidate-1", project, workspace))
+        self.assertIn("example-search (disabled)", output.getvalue())
+        (project / "skills").unlink()
+        (project / "skills").symlink_to(self.other / "skills", target_is_directory=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(doctor.local_skills(project, workspace))
+        (project / ".agents").unlink()
+        (project / ".agents").symlink_to(self.other / ".agents", target_is_directory=True)
+        self.assertEqual(doctor.workspace_root(project), project)
+
+    def test_missing_latex_warns_for_search_and_fails_for_pdf_preflight(self):
+        output = io.StringIO()
+        with patch("tools.doctor.shutil.which", return_value=None), contextlib.redirect_stdout(output):
+            self.assertFalse(doctor.executable("lualatex", required=False))
+            self.assertTrue(doctor.executable("lualatex", required=True))
+        self.assertIn("WARN lualatex", output.getvalue())
+        self.assertIn("FAIL lualatex", output.getvalue())
 
     def test_other_candidate_skill_fails_even_when_workspace_matches(self):
         self.detail["filePath"] = str(self.other / "skills/job-search/SKILL.md")

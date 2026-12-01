@@ -4,7 +4,7 @@ framework_version: 1.0.1
 
 # Agent Guidelines: AI Job Search
 
-This workspace is structured to manage job search activities, scraper tools, CVs, cover letters, and interview preparation.
+This is the `ai-job-search/` project inside the agent workspace root. Project-relative paths below are resolved here. Agent-root instructions also apply; memory and private skill roots remain one level above, with existing compatibility links.
 
 ## Thin-Pointer Design (Single Source of Truth)
 
@@ -13,7 +13,7 @@ To prevent duplication and configuration drift across different AI agent framewo
 1. **Personal Candidate Profile:**
    - The candidate profile, contact details, education, and target preferences are
      local-only files under [`documents/profile/`](documents/profile/), especially
-     `01-candidate-profile.md`, `04-job-evaluation.md`, and the local `CLAUDE.md`.
+     `01-candidate-profile.md`, `04-job-evaluation.md`.
      The same-named files under `.claude/skills/job-application-assistant/` are
      tracked templates and methodology; never write personal data there. New
      local files are initialized from short `profile-templates/` outlines;

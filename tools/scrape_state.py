@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from job_key import make_key, make_url_collision_key
 from rank_state import load_state, norm, save_state, tracker_pairs
+from state_lock import state_write_lock
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,29 +82,29 @@ def run_lookup(batch, seen, tracked):
 
 
 def run_add(batch, state, tracker):
-    doc, seen = read_state(state)
-    tracked = tracker_pairs(tracker)
-    pending = []
-    # Check against all earlier entries in this batch; any conflict aborts the
-    # entire write, so a rerun cannot silently overwrite an existing ranking.
-    shadow = dict(seen)
-    for index, item in enumerate(batch):
-        result = decision(item, shadow, tracked)
-        if result["decision"] != "new":
-            raise ValueError(f"entry {index}: {result['decision']} ({result.get('reason', result.get('key', ''))})")
-        key = result["key"]
-        if item.get("key", key) != key:
-            raise ValueError(f"entry {index}: key must be {key}")
-        if item.get("market") not in MARKETS or item.get("status") not in {"new", "skipped", "expired"}:
-            raise ValueError(f"entry {index}: invalid market or scraper status")
-        if item.get("source") not in {"cli", "websearch"}:
-            raise ValueError(f"entry {index}: invalid source")
-        shadow[key] = {k: v for k, v in item.items() if k != "key"}
-        pending.append(key)
-    if pending:
-        state.parent.mkdir(parents=True, exist_ok=True)
-        save_state(state, {**doc, "seen": shadow} if "seen" in doc else shadow)
-    return pending
+    with state_write_lock(state):
+        doc, seen = read_state(state)
+        tracked = tracker_pairs(tracker)
+        pending = []
+        # Check against all earlier entries in this batch; any conflict aborts the
+        # entire write, so a rerun cannot silently overwrite an existing ranking.
+        shadow = dict(seen)
+        for index, item in enumerate(batch):
+            result = decision(item, shadow, tracked)
+            if result["decision"] != "new":
+                raise ValueError(f"entry {index}: {result['decision']} ({result.get('reason', result.get('key', ''))})")
+            key = result["key"]
+            if item.get("key", key) != key:
+                raise ValueError(f"entry {index}: key must be {key}")
+            if item.get("market") not in MARKETS or item.get("status") not in {"new", "skipped", "expired"}:
+                raise ValueError(f"entry {index}: invalid market or scraper status")
+            if item.get("source") not in {"cli", "websearch"}:
+                raise ValueError(f"entry {index}: invalid source")
+            shadow[key] = {k: v for k, v in item.items() if k != "key"}
+            pending.append(key)
+        if pending:
+            save_state(state, {**doc, "seen": shadow} if "seen" in doc else shadow)
+        return pending
 
 
 def portal_history(seen, portal, domain):

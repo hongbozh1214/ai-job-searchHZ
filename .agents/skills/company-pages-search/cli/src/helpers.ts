@@ -2,8 +2,7 @@
 // that don't syndicate all positions to job boards. Four ATS types have public,
 // unauthenticated JSON APIs (Greenhouse, Lever, SmartRecruiters, Oracle Cloud
 // HCM "Candidate Experience"); everything else
-// ("generic") gets a best-effort HTML scrape here, with a documented fallback to
-// WebFetch/WebSearch for JS-heavy or Cloudflare-protected sites (see SKILL.md).
+// ("generic") gets a best-effort HTML scrape after the source passes its access check.
 
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -13,32 +12,6 @@ import { fileURLToPath } from "node:url"
 // Honest identification is the default on every request. This CLI says what it
 // is and where it comes from, exactly like the other portal CLIs in this repo.
 export const UA = "company-pages-search-skill/1.2 (+https://github.com/hongbozh1214/ai-job-searchHZ)"
-
-// The browser-shaped request below is NOT the default. It runs only after
-// tools/robots_check.py has confirmed the site's published policy permits the
-// path — the boundary 09-web-research.md states: the retry exists to get past
-// bot-filtering firewalls on sites whose robots.txt permits access, never to
-// override a site that has said no.
-//
-// A browser User-Agent alone would not be enough anyway: Cloudflare and Akamai
-// fingerprint the whole header set, and a request carrying only User-Agent +
-// Accept reads as automation regardless of what the UA claims.
-const BROWSER_UA =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
-  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
-const BROWSER_HEADERS: Record<string, string> = {
-  "User-Agent": BROWSER_UA,
-  "Accept-Language": "en-GB,en;q=0.9,fr;q=0.8,de;q=0.7",
-  "Upgrade-Insecure-Requests": "1",
-  "Sec-Fetch-Dest": "document",
-  "Sec-Fetch-Mode": "navigate",
-  "Sec-Fetch-Site": "none",
-  "Sec-Fetch-User": "?1",
-  "sec-ch-ua": '"Chromium";v="120", "Not(A:Brand";v="24"',
-  "sec-ch-ua-mobile": "?0",
-  "sec-ch-ua-platform": '"macOS"',
-}
 
 export function writeError(error: string, code: string): void {
   process.stderr.write(JSON.stringify({ error, code }) + "\n")
@@ -59,7 +32,7 @@ export function classifyFailure(status: number | null, err?: unknown): string {
   return "unknown"
 }
 
-export type AtsType = "greenhouse" | "lever" | "smartrecruiters" | "oracle" | "generic" | "workday" | "ashby"
+export type AtsType = "greenhouse" | "lever" | "smartrecruiters" | "oracle" | "generic" | "workday" | "ashby" | "successfactors"
 
 export interface RegistryEntry {
   name: string
@@ -78,6 +51,8 @@ export interface NormalizedJob {
   date: string | null
   source_ats: AtsType
   id?: string
+  country?: string
+  location_scope?: "finland_matched" | "finland_unverified"
 }
 
 /**
@@ -126,23 +101,19 @@ export function writeCaughtError(error: unknown, fallbackCode: string): void {
  * already has pinned tests (tests/test_robots_check.py), so there is exactly one
  * definition of what "the site permits this" means.
  */
-/** Recognize the nested project from its skill link, even without a registry.
- * Preserve the existing registry hints for older layouts. */
+/** Prefer the installed layout's stable registry link for checker selection.
+ * An alternate data registry cannot displace that project. Preserve the existing
+ * exact direct-child override when the stable link is unavailable; never use an
+ * arbitrary registry's parent as a code root. */
 export function resolveRobotsChecker(repoRoot: string, registry: string, cwd: string = process.cwd()): string {
   const root = realpathSync(repoRoot)
   const fallback = path.join(root, "tools", "robots_check.py")
   const child = path.join(root, "ai-job-search")
-  const nestedChecker = path.join(child, "tools", "robots_check.py")
-  try {
-    if (realpathSync(child) === child && realpathSync(path.join(child, ".agents")) === path.join(root, ".agents")) {
-      return nestedChecker
-    }
-  } catch { /* Older layouts may only have a registry hint. */ }
   for (const candidate of [path.join(root, "company_pages.json"), path.resolve(cwd, registry)]) {
     try {
       const registryReal = realpathSync(candidate)
       if (registryReal === path.join(child, "company_pages.json") && realpathSync(child) === child) {
-        return nestedChecker
+        return path.join(child, "tools", "robots_check.py")
       }
     } catch { /* Try only the existing bounded project hints. */ }
   }
@@ -151,7 +122,7 @@ export function resolveRobotsChecker(repoRoot: string, registry: string, cwd: st
 
 export const ROBOTS_CHECK_PY = resolveRobotsChecker(REPO_ROOT, process.env.COMPANY_PAGES_REGISTRY || REGISTRY_PATH)
 
-/** Decides whether a browser-shaped request may be sent to `url`. */
+/** Decides whether a request may be sent to `url`. */
 export type RobotsGate = (url: string) => Promise<boolean>
 
 /**
@@ -160,7 +131,7 @@ export type RobotsGate = (url: string) => Promise<boolean>
  *
  * Fails closed on every unexpected condition — no python3, checker missing,
  * crash, timeout. A gate that cannot answer must not grant permission, and the
- * caller degrades to "no results" rather than proceeding unchecked.
+ * caller reports unconfirmed access.
  */
 export async function robotsCheckPyGate(
   url: string,
@@ -197,65 +168,6 @@ export async function robotsCheckPyGate(
   }
 }
 
-const MAX_REDIRECTS = 5
-
-/**
- * Last-resort HTML fetch via curl, behind the robots gate.
- *
- * Cloudflare and Akamai fingerprint the TLS handshake (JA3/JA4), not just the
- * headers. Bun's fetch is blocked on some corporate sites where curl, sending
- * byte-identical headers, is served normally — verified on weforum.org and
- * cargill.com, both 403 via fetch and 200 via curl. No header set closes that
- * gap, so when fetch reports 403 we retry once through curl.
- *
- * Redirects are followed one hop at a time and **every hop is gated**. Using
- * `curl -L` here would have sent the full browser header set to whatever host
- * the chain ended on, whose robots.txt was never consulted — permission granted
- * for one origin silently spent on another. Gating only the first URL is the
- * wrong invariant.
- *
- * Returns "" when the gate refuses at any hop, when curl is unavailable, or
- * when curl fails, so callers degrade rather than crashing.
- */
-export async function curlFallback(url: string, gate: RobotsGate = robotsCheckPyGate): Promise<string> {
-  const { execFile } = await import("node:child_process")
-  const { promisify } = await import("node:util")
-  const run = promisify(execFile)
-
-  let current = url
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    if (!(await gate(current))) return ""
-    const args = [
-      "-s", "--compressed", "--max-time", "25",
-      // No -L: each hop is gated explicitly below.
-      "-w", "\n__CPS_STATUS__%{http_code}\n__CPS_LOCATION__%{redirect_url}",
-      ...Object.entries(BROWSER_HEADERS).flatMap(([k, v]) => ["-H", `${k}: ${v}`]),
-      // "--" terminates option parsing: a careers_url beginning with a dash
-      // would otherwise be read by curl as a flag rather than a URL.
-      "--", current,
-    ]
-    let stdout: string
-    try {
-      ;({ stdout } = await run("curl", args, { maxBuffer: 20 * 1024 * 1024, timeout: 30000 }))
-    } catch {
-      return ""
-    }
-    const at = stdout.lastIndexOf("\n__CPS_STATUS__")
-    if (at < 0) return ""
-    const body = stdout.slice(0, at)
-    const trailer = stdout.slice(at + 1)
-    const status = parseInt(trailer.slice("__CPS_STATUS__".length, "__CPS_STATUS__".length + 3), 10)
-    const location = trailer.slice(trailer.indexOf("__CPS_LOCATION__") + "__CPS_LOCATION__".length).trim()
-
-    if (status >= 300 && status < 400 && location) {
-      current = location
-      continue
-    }
-    return status >= 200 && status < 300 ? body : ""
-  }
-  return ""
-}
-
 /**
  * Load the personal registry (company_pages.json at repo root). The committed
  * example is documentation only and is never queried implicitly.
@@ -275,142 +187,105 @@ export async function loadRegistry(
   return parsed as RegistryEntry[]
 }
 
-/** Seams for offline tests; production callers use the defaults. */
-export interface FetchDeps {
-  fetchImpl?: typeof fetch
-  sleep?: (ms: number) => Promise<void>
+export type FetchRequest = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>
+
+export interface GuardedFetchDeps {
+  fetchImpl?: FetchRequest
   gate?: RobotsGate
-  curl?: (url: string, gate: RobotsGate) => Promise<string>
 }
 
-const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
-
-/**
- * Wrap a thrown transport error with its classification.
- *
- * classifyFailure was only ever reached on HTTP status errors, so timeouts, DNS
- * failures and bad certificates surfaced as bare messages and landed in the
- * registry's failure_class as "other" — the three cases the classifier exists to
- * tell apart.
- */
-function classifyThrown(url: string, err: unknown): Error {
-  const msg = err instanceof Error ? err.message : String(err)
-  return new Error(`Request failed: ${url} — ${msg} [${classifyFailure(null, err)}]`)
+/** A job selected from search output in the current run. Adapters check its URL and ID. */
+export interface ListedPosting {
+  url: string
+  title: string
 }
 
-/** Fetch JSON with exponential backoff on 429/5xx. Returns null on 404. */
-export async function jsonFetch(url: string, deps: FetchDeps = {}): Promise<unknown | null> {
-  const doFetch = deps.fetchImpl ?? fetch
-  const sleep = deps.sleep ?? realSleep
-  const maxRetries = 4
-  let delay = 500
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+const MAX_REDIRECTS = 2
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
+
+export class SourceRequestError extends Error {
+  constructor(message: string, readonly failureClass: string, readonly retryAfter: string | null = null) {
+    super(`${message}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""} [${failureClass}]`)
+  }
+}
+
+function publicReadUrl(value: string, base?: URL): URL {
+  try {
+    const url = new URL(value, base)
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw Error()
+    url.hash = ""
+    return url
+  } catch {
+    throw new SourceRequestError("Invalid source URL", base ? "redirect_unconfirmed" : "config_error")
+  }
+}
+
+async function guardedGet(url: string, accept: string, deps: GuardedFetchDeps): Promise<{ response: Response; url: string }> {
+  const first = publicReadUrl(url)
+  const gate = deps.gate ?? ((target) => robotsCheckPyGate(target, undefined, undefined, true))
+  const visited = new Set<string>()
+  let current = first
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const target = current.href
+    let allowed = false
+    try {
+      allowed = (await gate(target)) === true
+    } catch { /* Treat an unavailable gate as unconfirmed. */ }
+    if (!allowed) throw new SourceRequestError("Robots permission unconfirmed for source URL", "robots_unconfirmed")
+    visited.add(target)
+
     let response: Response
     try {
-      response = await doFetch(url, {
-        headers: {
-          "User-Agent": UA,
-          Accept: "application/json,text/plain,*/*",
-        },
-        redirect: "follow",
+      response = await (deps.fetchImpl ?? fetch)(target, {
+        method: "GET",
+        headers: { "User-Agent": UA, Accept: accept },
+        redirect: "manual",
+        credentials: "omit",
         signal: AbortSignal.timeout(15000),
       })
-    } catch (e) {
-      throw classifyThrown(url, e)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      throw new SourceRequestError(`Request failed: ${message}`, classifyFailure(null, error))
     }
-    if (response.status === 429 || response.status >= 500) {
-      if (attempt === maxRetries) {
-        throw new Error(
-          `Request failed: ${response.status} ${response.statusText} [${classifyFailure(response.status)}]`,
-        )
-      }
-      const jitter = Math.floor(Math.random() * 400)
-      await sleep(delay + jitter)
-      delay = Math.min(delay * 2, 6000)
-      continue
+
+    if (!REDIRECT_STATUS.has(response.status)) return { response, url: target }
+    const next = response.headers.get("Location")
+    await response.body?.cancel()
+    if (!next || hop === MAX_REDIRECTS) {
+      throw new SourceRequestError("Missing or over-budget redirect", "redirect_unconfirmed")
     }
-    if (response.status === 404) return null
-    if (!response.ok) {
-      throw new Error(
-        `Request failed: ${response.status} ${response.statusText} [${classifyFailure(response.status)}]`,
-      )
+    const redirect = publicReadUrl(next, current)
+    if (redirect.origin !== first.origin || visited.has(redirect.href)) {
+      throw new SourceRequestError("Cross-origin or repeated redirect", "redirect_unconfirmed")
     }
-    return response.json()
+    current = redirect
   }
-  throw new Error("Request failed after max retries")
+  throw new SourceRequestError("Redirect limit reached", "redirect_unconfirmed")
 }
 
-/**
- * Fetch HTML with the same backoff policy, for generic-ATS scraping.
- *
- * Identifies honestly on the first attempt. Only a 401/403 — a bot filter, not
- * a stated policy — triggers the browser-shaped curl retry, and only after
- * tools/robots_check.py confirms the site permits the path.
- */
-export async function htmlFetch(url: string, deps: FetchDeps = {}): Promise<string> {
-  const doFetch = deps.fetchImpl ?? fetch
-  const sleep = deps.sleep ?? realSleep
-  const gate = deps.gate ?? robotsCheckPyGate
-  const curl = deps.curl ?? curlFallback
-  const maxRetries = 4
-  let delay = 500
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    let response: Response
-    try {
-      response = await doFetch(url, {
-        headers: {
-          "User-Agent": UA,
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        },
-        redirect: "follow",
-        signal: AbortSignal.timeout(15000),
-      })
-    } catch (e) {
-      throw classifyThrown(url, e)
-    }
-    if (response.status === 429 || response.status >= 500) {
-      if (attempt === maxRetries) {
-        throw new Error(
-          `Request failed: ${response.status} ${response.statusText} [${classifyFailure(response.status)}]`,
-        )
-      }
-      const jitter = Math.floor(Math.random() * 400)
-      await sleep(delay + jitter)
-      delay = Math.min(delay * 2, 6000)
-      continue
-    }
-    if (response.status === 404) return ""
-    if (response.status === 403 || response.status === 401) {
-      // Ask the gate first so the error can say which of the two happened.
-      // A single "gate refused or curl failed" message made a site we were
-      // allowed to fetch indistinguishable from one we were not.
-      const permitted = await gate(url)
-      if (!permitted) {
-        throw new Error(
-          `Request failed: ${response.status} ${response.statusText} ` +
-            `[robots_unconfirmed] (robots.txt does not permit this path, or could not be read)`,
-        )
-      }
-      // The curl fallback checks every redirect hop with the same robots gate.
-      // Passing an always-true gate here would permit an unrelated destination.
-      const viaCurl = await curl(url, gate)
-      if (viaCurl) return viaCurl
-      throw new Error(
-        `Request failed: ${response.status} ${response.statusText} ` +
-          `[${classifyFailure(response.status)}] (robots.txt permits it; the browser-header retry was still blocked)`,
-      )
-    }
-    if (!response.ok) {
-      throw new Error(
-        `Request failed: ${response.status} ${response.statusText} [${classifyFailure(response.status)}]`,
-      )
-    }
-    return response.text()
+function requireSuccess(response: Response): void {
+  if (!response.ok) {
+    const retryAfter = response.status === 429 ? response.headers.get("Retry-After") : null
+    throw new SourceRequestError(`Request failed: HTTP ${response.status}`, classifyFailure(response.status), retryAfter)
   }
-  throw new Error("Request failed after max retries")
 }
 
-function decodeHtmlEntities(text: string): string {
+/** Structured ATS callers retain their existing handling for a missing ID or board. */
+export async function jsonFetch(url: string, deps: GuardedFetchDeps = {}): Promise<unknown | null> {
+  const { response } = await guardedGet(url, "application/json,text/plain,*/*", deps)
+  if (response.status === 404) return null
+  requireSuccess(response)
+  return response.json()
+}
+
+/** Include the final confirmed URL so relative posting links resolve correctly. */
+export async function htmlFetch(url: string, deps: GuardedFetchDeps = {}): Promise<{ body: string; url: string }> {
+  const page = await guardedGet(url, "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", deps)
+  requireSuccess(page.response)
+  return { body: await page.response.text(), url: page.url }
+}
+
+export function decodeHtmlEntities(text: string): string {
   return text
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
@@ -437,9 +312,7 @@ const JOB_KEYWORDS = [
 /**
  * Best-effort scrape for ats=generic: extract <a href> links whose href or link
  * text looks job-related. This is intentionally shallow — many corporate career
- * pages are JS-rendered or behind Cloudflare, in which case this returns few or
- * no records and the agent should fall back to WebFetch on careers_url directly
- * (documented in SKILL.md).
+ * pages are JS-rendered, and extracting no links leaves coverage partial.
  */
 export function scrapeGenericLinks(html: string, baseUrl: string, company: string): NormalizedJob[] {
   const results: NormalizedJob[] = []
@@ -474,25 +347,47 @@ export function scrapeGenericLinks(html: string, baseUrl: string, company: strin
   return results
 }
 
+const FINLAND_ALIASES = new Set(["fi", "fin", "finland", "suomi", "finnland"])
+const FINLAND_PLACES = /\b(?:finland|suomi|finnland|helsinki|espoo|vantaa|turku|tampere|oulu|jyväskylä|kuopio|lahti|porvoo|vaasa|kokkola|lappeenranta|hamina)\b|\bfi-\d{5}\b/iu
+const OTHER_COUNTRY_CODES = new Set(["GB", "UK", "DE", "DK", "NL", "BE", "CH", "SE", "NO", "IS", "EE", "LV", "LT",
+  "FR", "PL", "AT", "ES", "PT", "IT", "IE", "CZ", "US", "CA", "CN"])
+const OTHER_COUNTRIES = /\b(?:united kingdom|sweden|denmark|germany|netherlands|belgium|switzerland|norway|iceland|estonia|latvia|lithuania|france|poland|austria|spain|portugal|italy|ireland|czechia|united states|canada|china)\b/iu
+
+export function isFinlandFilter(filter: string): boolean {
+  return FINLAND_ALIASES.has(filter.trim().toLowerCase())
+}
+
+export function finlandLocationStatus(job: NormalizedJob): "finland_matched" | "finland_unverified" | "outside_finland" {
+  const declaredCountry = job.country?.trim()
+  if (declaredCountry && isFinlandFilter(declaredCountry)) return "finland_matched"
+  if (declaredCountry && OTHER_COUNTRY_CODES.has(declaredCountry.toUpperCase())) return "outside_finland"
+
+  const place = job.location?.normalize("NFC") ?? ""
+  const parts = place.split(/[,;|/()·–—]|\s+-\s+/).map(part => part.trim())
+  if (FINLAND_PLACES.test(place) || parts.some(isFinlandFilter)) {
+    return "finland_matched"
+  }
+  if (OTHER_COUNTRIES.test(place) || parts.some(part => OTHER_COUNTRY_CODES.has(part))) {
+    return "outside_finland"
+  }
+  return "finland_unverified"
+}
+
 export function matchesFilters(job: NormalizedJob, query?: string, location?: string): boolean {
   if (query) {
     const q = query.toLowerCase()
     if (!job.title.toLowerCase().includes(q)) return false
   }
-  if (location) {
-    const l = location.toLowerCase()
-    if (!(job.location || "").toLowerCase().includes(l)) return false
-  }
-  return true
+  if (!location) return true
+  if (isFinlandFilter(location)) return finlandLocationStatus(job) !== "outside_finland"
+  return (job.location ?? "").toLowerCase().includes(location.toLowerCase())
 }
 
 export function applyLocationsFilter(jobs: NormalizedJob[], entry: RegistryEntry): NormalizedJob[] {
   const filters = entry.locations_filter
   if (!filters || filters.length === 0) return jobs
-  const lowered = filters.map((f) => f.toLowerCase())
-  return jobs.filter((j) => {
-    if (!j.location) return true // keep unknown-location records rather than silently dropping them
-    const loc = j.location.toLowerCase()
-    return lowered.some((f) => loc.includes(f))
-  })
+  return jobs.filter(job => filters.some(filter => {
+    if (!isFinlandFilter(filter) && !job.location) return true
+    return matchesFilters(job, undefined, filter)
+  }))
 }

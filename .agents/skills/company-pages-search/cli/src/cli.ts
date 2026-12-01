@@ -76,7 +76,7 @@ SEARCH FLAGS
   --source <name>         work-in-finland, euraxess, eures or indeed: one source page, no registry read; cannot combine with --company.
   --company, -c <name>    Restrict to one registry entry (exact name match).
   --query, -q <text>      Title substring filter; work-in-finland, eures and indeed send a server query.
-  --location <text>       Location filter (client-side substring).
+  --location <text>       Client-side location filter. Finland/FI keeps unverified leads flagged.
   --country <code>        Indeed only: one of ${INDEED_COUNTRIES.join(", ")} (default FI).
   --limit, -n <n>         Cap results emitted (client-side).
   --format <fmt>          json (default) | table | plain.
@@ -84,6 +84,8 @@ SEARCH FLAGS
 DETAIL FLAGS
   --company <name>        Registry entry name; required unless an explicit supported --source is selected.
   --id <job id>            REQUIRED. The ATS's own job id (from a search result).
+  --listed-url <url>       Exact URL from this run's selected list row (EURAXESS or SuccessFactors).
+  --listed-title <title>   Exact title from that same row. Pass both to avoid rereading the list.
   --format <fmt>          json (default) | plain.
 
 EXAMPLES
@@ -112,6 +114,13 @@ async function main(): Promise<number> {
   const country = typeof flags.country === "string" ? flags.country.trim().toUpperCase() : undefined
   if (flags.country !== undefined && (cmd !== "search" || flags.source !== "indeed" || !isIndeedCountry(country))) {
     process.stderr.write(JSON.stringify({ error: "--country requires an Indeed search and one of " + INDEED_COUNTRIES.join(", "), code: "BAD_ARG" }) + "\n")
+    return 1
+  }
+  const listedUrl = flags["listed-url"], listedTitle = flags["listed-title"]
+  const hasListed = listedUrl !== undefined || listedTitle !== undefined
+  if (hasListed && (cmd !== "detail" || (flags.source !== undefined && flags.source !== "euraxess") ||
+      typeof listedUrl !== "string" || !listedUrl.trim() || typeof listedTitle !== "string" || !listedTitle.trim())) {
+    process.stderr.write(JSON.stringify({ error: "--listed-url and --listed-title are paired EURAXESS or SuccessFactors detail options", code: "BAD_ARG" }) + "\n")
     return 1
   }
 
@@ -195,6 +204,7 @@ async function main(): Promise<number> {
       source: flags.source === "euraxess" || flags.source === "eures" || flags.source === "work-in-finland" ? flags.source : undefined,
       query: typeof flags.query === "string" ? flags.query : undefined,
       id,
+      listed: typeof listedUrl === "string" && typeof listedTitle === "string" ? { url: listedUrl, title: listedTitle } : undefined,
       format: (fmt === "plain" ? "plain" : "json") as DetailOpts["format"],
     }
     return runDetail(opts)

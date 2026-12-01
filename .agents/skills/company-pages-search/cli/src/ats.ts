@@ -1,7 +1,7 @@
 // Per-ATS fetch + normalize functions. Each public API has its own JSON shape;
 // see url-reference.md for full field docs and quirks.
 
-import { jsonFetch, htmlFetch, scrapeGenericLinks, applyLocationsFilter, type NormalizedJob, type RegistryEntry } from "./helpers.js"
+import { jsonFetch, htmlFetch, scrapeGenericLinks, applyLocationsFilter, type GuardedFetchDeps, type NormalizedJob, type RegistryEntry } from "./helpers.js"
 
 /**
  * A list endpoint that answers "not found" means the registry's ats_id is wrong,
@@ -193,10 +193,9 @@ export async function fetchSmartRecruitersDetail(companyId: string, jobId: strin
 // Generic — fetch careers_url HTML, strip tags, extract job-ish links.
 // ---------------------------------------------------------------------------
 
-export async function fetchGeneric(entry: RegistryEntry): Promise<NormalizedJob[]> {
-  const html = await htmlFetch(entry.careers_url)
-  if (!html) return []
-  const normalized = scrapeGenericLinks(html, entry.careers_url, entry.name)
+export async function fetchGeneric(entry: RegistryEntry, deps?: GuardedFetchDeps): Promise<NormalizedJob[]> {
+  const page = await htmlFetch(entry.careers_url, deps)
+  const normalized = scrapeGenericLinks(page.body, page.url, entry.name)
   return applyLocationsFilter(normalized, entry)
 }
 

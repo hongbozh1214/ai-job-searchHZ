@@ -179,30 +179,39 @@ test('original-page guard is a separate permission and stops before its GET; bot
   for(const permission of [false,undefined,'throw'] as const){
     const events:string[]=[]
     const r=await fetchEuresDetail(detailID,{gate:async u=>{events.push('gate:'+u);if(u===detailURL)return true;if(permission==='throw')throw Error('checker unavailable');return permission as any},fetchImpl:(async u=>{events.push('fetch:'+String(u));return response(baAPI())}) as typeof fetch})
-    expect(events).toEqual(['gate:'+detailURL,'fetch:'+detailURL,'gate:'+baURL]);expect(r.job).toBeNull();expect(r.scan).toMatchObject({coverage:'unknown',requests:1})
+    expect(events).toEqual(['gate:'+detailURL,'fetch:'+detailURL,'gate:'+baURL]);expect(r.job).toMatchObject({id:detailID,needs_detail:true,canonical_url:null,original_status:'unknown',country_codes:['XX']});expect(r.scan).toMatchObject({coverage:'partial',requests:1,errors:['original_page:robots_permission_unconfirmed']})
   }
   for(const [status,expected] of [[403,'blocked'],[404,'unknown'],[429,'rate_limited'],[503,'unknown'],[302,'unknown']] as const){
     const urls:string[]=[]
     const r=await fetchEuresDetail(detailID,{gate:async()=>true,fetchImpl:(async(u,init)=>{urls.push(String(u));expect(init).toMatchObject({method:'GET',redirect:'manual',credentials:'omit'});return String(u)===detailURL?response(baAPI()):new Response('',{status,headers:{'content-type':'text/html','retry-after':'80'}})}) as typeof fetch})
-    expect(urls).toEqual([detailURL,baURL]);expect(r.job).toBeNull();expect(r.scan).toMatchObject({coverage:expected,requests:2});if(status===429)expect(r.scan.retry_after).toBe('80')
+    expect(urls).toEqual([detailURL,baURL]);expect(r.job).toMatchObject({needs_detail:true,canonical_url:null,original_status:expected});expect(r.scan).toMatchObject({coverage:'partial',requests:2});if(status===429)expect(r.scan.retry_after).toBe('80')
   }
 })
-test('real CLI original reader emits source-only JD/partial and exact provenance; denial/unknown/parse failure has no downgrade',async()=>{
+test('real CLI preserves the provisional API body and original-page failure independently',async()=>{
   const args=['detail','--source','eures','--id',detailID], fixtures=baFixtures()
   const r=await cli(args,{mode:'original',fixtures,cwd:'temporary'}),job=JSON.parse(r.stdout)
   expect(r.exit).toBe(0);expect(r.requests.map((q:any)=>q.url)).toEqual([detailURL,baURL]);expect(r.requests.every((q:any)=>q.method==='GET')).toBe(true);expect(r.checkerCalls).toBe(2)
   expect(job).toMatchObject({description:baPost.description,title:baPost.title,source_description:detailFixture.jvProfiles.de.description,canonical_url:baURL,needs_detail:false,date:null});expect(job.meta.coverage[0]).toMatchObject({status:'partial',requests:2});expect(job.meta.errors).toEqual([])
   const plain=await cli([...args,'--format','plain'],{mode:'original',fixtures});expect(plain.exit).toBe(0);expect(plain.stdout).toContain(baPost.description);expect(plain.stdout).not.toContain(detailFixture.jvProfiles.de.description);expect(JSON.parse(plain.stderr).coverage[0].requests).toBe(2)
-  for(const mode of ['original-deny','original-unknown']){const denied=await cli(args,{mode,fixtures});expect(denied.exit).toBe(1);expect(denied.checkerCalls).toBe(2);expect(denied.requests.map((q:any)=>q.url)).toEqual([detailURL]);expect(detailError(denied.stderr).meta.coverage[0]).toMatchObject({status:'unknown',requests:1})}
+  for(const mode of ['original-deny','original-unknown']){const denied=await cli(args,{mode,fixtures});expect(denied.exit).toBe(0);expect(denied.checkerCalls).toBe(2);expect(denied.requests.map((q:any)=>q.url)).toEqual([detailURL]);expect(JSON.parse(denied.stdout)).toMatchObject({original_status:'unknown',original_reason:'original_page:robots_permission_unconfirmed',needs_detail:true,meta:{coverage:[{status:'partial',requests:1}]}})}
   for(const page of [{status:429,raw:'',headers:{'retry-after':'80'}},{raw:'<title>Access denied</title>'},{raw:'<html>No JobPosting</html>'}]){
-    const bad=await cli(args,{mode:'original',fixtures:{...fixtures,[baURL]:page}});expect(bad.exit).toBe(1);expect(bad.requests).toHaveLength(2);expect(bad.stdout).toBe('');expect(detailError(bad.stderr).meta.coverage[0].status).not.toBe('valid_empty')
+    const bad=await cli(args,{mode:'original',fixtures:{...fixtures,[baURL]:page}});expect(bad.exit).toBe(0);expect(bad.requests).toHaveLength(2);expect(JSON.parse(bad.stdout)).toMatchObject({description:detailFixture.jvProfiles.de.description,needs_detail:true,canonical_url:null,meta:{coverage:[{status:'partial',requests:2}]}})
+  }
+  for(const [identifier, error] of [[undefined,'eures_original_identity_fields_missing'],['synthetic-reference-2','eures_original_identity_mismatch']] as const){
+    const post={...baPost,identifier:identifier?{value:identifier}:undefined}
+    const html=`<link rel="canonical" href="${baURL}"><script type="application/ld+json">${JSON.stringify(post)}</script>`
+    const bad=await cli(args,{mode:'original',fixtures:{...fixtures,[baURL]:{raw:html}}})
+    expect(JSON.parse(bad.stdout)).toMatchObject({original_reason:error,needs_detail:true,canonical_url:null,meta:{errors:[{company:'EURES',error}]}})
   }
 })
 test('isolated downstream lookup consumes synthetic detail identity without altering null dates or state; rule blocks ingestion',async()=>{
   const r=await cli(['detail','--source','eures','--id',detailID],{mode:'detail',fixtures:{[detailURL]:{data:detailFixture}}}),job=JSON.parse(r.stdout)
   expect(r.exit).toBe(0);expect(job.needs_detail).toBe(true);expect(job.meta.coverage[0].status).toBe('partial')
   // Skills may live outside the project; reuse the production checker locator.
-  const root=path.resolve(path.dirname(ROBOTS_CHECK_PY),'..'),rule=readFileSync(path.join(root,'.claude/skills/job-scraper/SKILL.md'),'utf8').split('#### 1g.')[1].split('### Step 2:')[0]
+  const root=path.resolve(path.dirname(ROBOTS_CHECK_PY),'..'), skill=path.join(root,'.claude/skills/job-scraper')
+  const section=readFileSync(path.join(skill,'SKILL.md'),'utf8').split('#### 1g.')[1].split('### Step 2:')[0]
+  expect(section).toContain('](references/eures.md) only when selected by Step 0')
+  const rule=readFileSync(path.join(skill,'references/eures.md'),'utf8')
   expect(rule).toContain('Do not write these leads into Step 4/state');expect(rule).toContain('JD_completeness')
   const original=await cli(['detail','--source','eures','--id',detailID],{mode:'original',fixtures:baFixtures()}),canonical=JSON.parse(original.stdout);expect(original.exit).toBe(0);expect(canonical.needs_detail).toBe(false)
   for(const [sample,expectedErrors] of [[job,1],[canonical,0]] as const){

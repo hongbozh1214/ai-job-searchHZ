@@ -15,9 +15,9 @@ class WorkInFinlandFallbackTests(unittest.TestCase):
     """Rule review and synthetic contract replay; not a collector or agent run."""
 
     def section(self):
-        return SCRAPER_SKILL.read_text(encoding="utf-8").split(
-            "#### 1d. Selected Work in Finland structured fallback", 1
-        )[1].split("### Step 2:", 1)[0]
+        path = "references/work-in-finland.md"
+        self.assertIn(f"]({path}) only when selected by Step 0", SCRAPER_SKILL.read_text(encoding="utf-8"))
+        return (SCRAPER_SKILL.parent / path).read_text(encoding="utf-8")
 
     def test_entry_access_and_failure_contract(self):
         text = " ".join(self.section().split())

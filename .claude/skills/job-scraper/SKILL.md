@@ -5,7 +5,7 @@ description: >
   (LinkedIn, local job boards, and any skills added with /add-portal). Deduplicates
   across runs. Triggers on: job scrape, find jobs, search jobs, new jobs, job search,
   scrape jobs, /scrape
-allowed-tools: Read, Write, Edit, Glob, Grep, Bash(bun --version), Bash(bun run .agents/skills/*/cli/src/cli.ts *), Bash(python tools/job_key.py:*), Bash(python3 tools/job_key.py:*), Bash(python3 tools/rank_state.py:*), Bash(python3 tools/scrape_state.py:*), Bash(python3 tools/scrape_source_check.py:*), Bash(python3 tools/portal_catalog.py:*), WebFetch, WebSearch, Agent, AskUserQuestion
+allowed-tools: Read, Write, Edit, Glob, Grep, Bash(bun --version), Bash(bun run .agents/skills/*/cli/src/cli.ts *), Bash(python tools/job_key.py:*), Bash(python3 tools/job_key.py:*), Bash(python3 tools/rank_state.py:*), Bash(python3 tools/scrape_state.py:*), Bash(python3 tools/scrape_source_check.py:*), Bash(python3 tools/europe_search_rotation.py:*), Bash(python3 tools/portal_catalog.py:*), WebFetch, WebSearch, Agent, AskUserQuestion
 ---
 
 # Job Scraper
@@ -94,7 +94,7 @@ input, not the market's employer universe.
 | Novonesis | Existing exact Workday board, explicit --company only | Same-ID/canonical/JD-verified details only |
 | VTT | Existing exact official list/TalentAdore branch, explicit --company only | Same-ID/URL/JD-verified details only |
 | EURES | Europe supplemental keyword source, Step 1g | List leads provisional; only verified original-source details may advance |
-| Indeed | Authorized country list, Step 1e | List leads provisional; only verified original-source details may advance |
+| Indeed | Authorized country list, Step 1e | Use first-page descriptions for platform-based scoring; verified original-source details can enter formal scoring |
 | Work in Finland | Finland supplemental list; VTT-only detail reuse, Step 1d | Lists provisional; supported VTT details only after deployment and sandbox acceptance of this change |
 | EURAXESS | Selected research-sector list/detail, Step 1f | Lists provisional; identity/employer/sections-verified details only after deployment and sandbox acceptance of this change |
 
@@ -108,9 +108,10 @@ support boundaries: an unimplemented/unsupported reader is not permission to
 guess a tenant, bypass a checker or call a restricted endpoint. Record it as
 `detail_method_unsupported`, separately from denied source access, and use only
 a separately documented permitted original-JD route if one is available.
-Ashby permission-unconfirmed and unsupported SuccessFactors paths remain pending
-capabilities; this does not exclude those employers from lawful discovery through
-other independently permitted sources. LinkedIn list discovery and the authorized
+Ashby permission-unconfirmed and unaccepted SuccessFactors paths remain pending
+capabilities. For the Neste and Kemira SuccessFactors candidate, use only the
+documented registry entries after deployment and sandbox acceptance. Other
+independently permitted sources may still discover these employers. LinkedIn list discovery and the authorized
 Indeed country lists follow Step 1e. Freehire stays out;
 blocked Job Market Finland/Duunitori/Nature paths are not retried or bypassed.
 China uses Step 1e for Indeed list discovery and retains its existing local-JD requirements.
@@ -139,12 +140,19 @@ one-off probe budget or turn it into recurring permission.
 - VTT: normally search 1 GET and detail 1 list GET plus 1 matched detail GET;
   the existing list reader may visit up to 4 allowed-board hops. Reserve up to
   4 protected requests for search and 5 for detail, plus their checker calls.
+- SuccessFactors: reserve up to two list GETs for search. With the deployed
+  same-run list-link options in Step 2, reserve one detail GET; otherwise the
+  ID-only detail may also read up to two list pages. Each URL has its own strict
+  checker. Keep the employer's `meta.coverage` and errors.
 - EURES: search 1 POST for page 1/10; detail at most 1 API GET plus 1 explicitly
   supplied supported original-page GET, each gated. No Finland country filter
   is verified, and no implicit list precedes detail.
 - Indeed: reserve one POST per selected country, up to 6 for Europe and
   up to 1 for Finland or China. Each POST uses one keyword and reads the first
   page. Preserve explicit exclusions and any tighter run-specific budget.
+- LinkedIn: use the Step 1e list budget. For Step 2's separately eligible
+  medium/high candidates, reserve one detail GET plus the required checker
+  per selected job, within the same run budget and only after deduplication.
 - Work in Finland/EURAXESS: each list invocation reads one page and is separately
   gated. Budget each selected detail independently; do not assume a historical
   one-detail probe cap applies to every ordinary run. WIF re-reads the same
@@ -153,9 +161,9 @@ one-off probe budget or turn it into recurring permission.
   The accepted VTT Jobly extension uses one WIF re-read plus one selected Jobly
   GET (reserve 2 plus checkers),
   without the VTT board. Its independent source gate cannot be skipped.
-  EURAXESS detail re-reads one list page and one selected detail (reserve 2 plus
-  checkers). Do not prepend a search when its extra list would exceed budget.
-  Until that acceptance, retain the deployed list-only restrictions.
+  EURAXESS detail reserves one detail GET plus its checker with the deployed
+  same-run list-link options in Step 2. ID-only detail still needs a list GET
+  and checker. Do not prepend a search when its extra list would exceed budget.
 
 A rejected, unknown, challenged or rate-limited source stops without retry;
 retain errors/Retry-After and any partial coverage. Keep other independently
@@ -184,9 +192,6 @@ full scoring incomplete and still present retained leads, provisional scores or
 intervals and the exact reader/access/identity/budget gaps; do not label the
 market-wide task complete. Other candidates with independently permitted working paths may continue
 inside the shared budget; an actual access denial is never retried or bypassed.
-
-This correction changes no scheduler or source toggle and grants no new platform
-permission. It is not evidence that a real weekly or complete scrape has run.
 
 #### 0b. Europe/Finland: retain evidence-limited candidates
 
@@ -249,9 +254,10 @@ An unavailable/missing salary does not authorize changing the user's threshold.
 
 Present provisional results in a separate visible table with role/company/link,
 score or interval, body source, original-verification status and key unknowns
-such as pay, required language, work authorization and contract. Order by the
-supported score (the lower bound for an interval), while keeping the upper bound
-visible for manual review. Do not count provisional rows as ready for formal scoring.
+such as pay, required language, work authorization and contract. Within each
+Step 5 publication-date group, order by the supported score (the lower bound for
+an interval). Keep the upper bound visible for manual review. Do not count
+provisional rows as ready for formal scoring.
 They remain in the evaluation queue even if a full-score count is zero. In a
 combined scrape/rank run pass these in-memory leads to this provisional table;
 do not require a formal seen-job row just to show their assessment. Provisional
@@ -259,18 +265,75 @@ rows are report-only: do not send incomplete scores to `rank_state.py apply`,
 write `ranked`/`expired`, overwrite historical scores or invent a new state schema.
 A confirmed deadline/closure may still be reported under existing expiry rules;
 network failure or an identity error is never closure evidence on its own.
+Carry the publication date and opening-status label from Steps 1 and 5 into the
+provisional report, including the title-only list when applicable.
 
 ### Step 1: Search
 
-Use only the local strategy and source selection resolved in Step 0. By default,
-run its top 3 priority query categories. If the user said "broad", run all query
+Use only the local strategy and source selection resolved in Step 0. Outside
+the Europe keyword rotation below, default to its top 3 priority query
+categories. If the user said "broad", run all query
 categories within that selected market; broad does not enable every source. If the
 user specified a focus area (e.g. "data science"), prioritize that category. A
 missing local strategy stops the selected market as specified in Step 0.
 
+**Europe/Finland publication dates.** For results already returned by any
+selected source, use 14 days as a presentation priority. Pass relevant leads
+through the normal Step 2 deduplication regardless of publication date. Retain
+relevant, previously unseen leads older than 14 days for Step 5 and Step 0b.
+A missing publication date stays unknown. Exclude vacancies with an explicitly
+passed application deadline or confirmed closure for the same posting. When
+opening status is uncertain, retain the lead with that uncertainty. Use only
+evidence the run already has to establish opening status for this age rule. The
+existing request and page budgets apply to all retained leads.
+
 **Use eligible installed CLI tools as the primary search mechanism.** Apply the
 source-access gate below before any network call, including WebSearch fallback
 when a CLI or `bun` is unavailable.
+
+**Europe keyword rotation.** For a normal, unfocused Europe search, use the
+whole selected local strategy as the keyword inventory, including lower
+priorities. Extract its plain role/skill terms with Step 1b's strategy rules
+before choosing the batch. For approved website-search routes, build queries
+around those same terms using the strategy's existing country scope. In a
+temporary JSON object supply `terms` (the ordered array) and `linkedin_countries`
+(eligible explicit country codes in strategy order, or an empty array). Set
+`full: true` for an explicit broad Europe run. Focused or narrower one-off
+searches use their requested scope and leave this history alone.
+
+```sh
+python3 tools/europe_search_rotation.py plan --input <strategy-input.json> > <rotation-plan.json>
+python3 tools/europe_search_rotation.py record --input <rotation-plan.json> --outcomes <rotation-outcomes.json>
+```
+
+Use the plan's `terms` in order. The first run or a gap of at least 14 calendar
+days since the last productive Europe search plans every keyword together
+(`full`). A subsequent `catch_up` first plans the terms left uncovered from that
+full run. Otherwise `rotate` plans at least half the terms per run, oldest
+coverage first, including terms that would exceed two weeks before a weekly
+follow-up. Successful weekly runs cover the inventory within two weeks.
+
+Reserve list budgets for distinct planned keywords before optional detail work.
+Use the plan's `indeed_keyword` for the one serial batch covering all eligible
+Indeed countries. Use its `linkedin_country` and a planned keyword for the one
+LinkedIn call. These selections rotate by observed success. Use other eligible
+market discovery paths for the remaining terms where supported. The full plan
+covers every configured keyword in the run intent. Per-source caps, exclusions,
+authorization and the shared request budget still govern execution.
+
+After reconciling source outcomes, record `covered_terms` as an array of planned
+terms with a successfully read keyword-targeted market discovery result. Count a
+valid empty response. Mark failed, skipped, deferred or unattempted terms
+uncovered unless an independently selected route successfully searched the term.
+An unfiltered list locally checked against several terms keeps its own limited
+coverage and does not complete those terms. Include `indeed_keyword` only after
+all eligible Indeed country calls in the planned batch succeeded and
+`linkedin_country` only after that planned first page was read successfully.
+Use JSON null for either unavailable success. Resume with the same plan and
+record the reconciled outcome once. History is local to this workspace under
+`.openclaw/` and holds dates and keyword fingerprints. If the helper fails,
+report the history error, use a full keyword plan within the same rules and
+leave the history file alone.
 
 #### 1a. Check bun availability
 
@@ -339,7 +402,8 @@ Keep this source-level decision and its evidence/reason in the run summary:
 | `unconfirmed` | `skip` | `skipped (access): unconfirmed`; coverage unverified, never healthy/no jobs. |
 
 Missing permission evidence is `unconfirmed`, not `permitted`. LinkedIn list
-search follows Step 1e; direct LinkedIn detail and health probes remain excluded.
+search follows Step 1e; selected LinkedIn details follow Step 2 and this gate.
+Automated LinkedIn health probes remain excluded.
 Never fetch people-search links.
 Keep disabled portals disabled; a named health request can select a disabled
 portal but still must pass this gate. Never edit toggles to recover access.
@@ -377,7 +441,12 @@ For each **selected enabled and access-permitted** portal skill on the general p
    claim and no operators, not a live syntax probe. Existing source-access gates,
    enabled flags and per-source request/page budgets still apply across all terms;
    defer terms that exceed the budget, never multiply the budget per query.
-3. Scope to the last 14 days using the portal's supported recency **filter** flag (`--jobage`, `--since <YYYY-MM-DD>`, etc. — as documented per portal). A portal with **no recency flag** (jobdanmark offers none) still gets scoped: every portal's search output carries a `date` field, so filter client-side — drop results whose `date` is older than 14 days after the call returns, and never invent a flag the portal's SKILL.md does not document (the CLIs reject unknown flags). `--order PublicationDate` is a sort, and a sort is not a filter — pairing it with a `--limit` is a defensible approximation on a portal that offers nothing better (jobnet), but apply the client-side date filter on top all the same.
+3. Retain the selected source's existing request-side date parameters in
+   Europe/Finland. Apply **Europe/Finland publication dates** above to returned
+   results. Other portal workflows keep their existing 14-day search scope,
+   using a documented recency filter where supported. With no recency flag,
+   filter client-side by the known publication date.
+   `--order PublicationDate` only sorts.
 4. Cap results to ~20 per call using the portal's limit flag.
 5. Use `--format json` for machine-readable output.
 
@@ -405,9 +474,9 @@ for an employer-level failure. No new state schema is required: keep coverage in
 the run summary, while job records keep the existing Step 4 contract.
 
 Pool usable results for Step 2 with their source portal tag and original stable ID,
-canonical URL, and nullable date. Apply the 14-day filter only to known publication
-dates. A null date stays unknown; neither capture time, first_seen nor today's date
-is a replacement. A deduplication decision of `new` means unseen, not recently posted.
+canonical URL, and nullable date. A null date stays unknown. Use the source's
+publication date only. A deduplication decision of `new` means unseen, regardless
+of when the posting was published.
 
 Across terms and portals, deduplicate the pool by exact original posting URL
 before Step 2, within the selected market only. Keep query strings and distinct
@@ -440,115 +509,7 @@ Tag each fallback result as WebSearch-sourced, keeping the portal tag when the f
 
 #### 1d. Selected Work in Finland structured fallback
 
-When Step 0 selects Work in Finland, use the enabled `company-pages-search`
-skill's explicit source mode; this does not query any company registry or enable
-another source. Apply Step 1b's source-access gate and honor the skill's toggle.
-Do not schedule an unfiltered company search to prepare this source.
-Read the company skill for exact flags, then invoke its existing CLI:
-
-```bash
-bun run .agents/skills/company-pages-search/cli/src/cli.ts search --source work-in-finland --format json
-```
-
-Pass one of Step 0's plain role terms through `--query` using Step 1b's query
-rules, not search-engine `site:` syntax or unverified category/city IDs.
-Do not combine `--source` with `--company`. The WIF VTT-only detail extension
-below remains separately gated and is unavailable until deployed/accepted.
-This is an independent source read, never a proxy or recovery path for a denied
-Job Market Finland request; its upstream provider remains unverified.
-
-The reusable source branch sends `GET https://www.workinfinland.com/api/jobs/?limit=6&page=1`
-with the optional encoded query. It applies the real strict checker to the exact URL,
-15-second request timeout and 128-KiB streamed body cap, without following redirects,
-retry, browser headers or another client. Missing/failed checker stays unknown.
-Historical success is not current permission. The CLI does not require native
-WebFetch, a temporary registry or any script in outputs/. If it fails, retain the
-error; do not recover using a one-off script or weaken its gate.
-Read at most one page: the observed mobile page size is 6 (desktop 12); no complete
-board claim follows from server counts. `--limit` caps emitted results only, not
-requests or downloaded records; `--location` filters this page client-side.
-Retain received_count, server counts, source `meta.coverage` and `meta.errors`
-even if all results are filtered or duplicated. Do not fetch autocomplete or
-unsupported external JD automatically. No login, cookies or source-JS execution.
-
-Validate a JSON object with `jobs` as an array and nonnegative integer
-`totalJobs`/`totalPages`. Validate each job's nonempty title, employer name and
-absolute HTTPS posting URL; reject credential-bearing URLs. Preserve the supplied
-`externalUrl`, including its query, without inventing an ID, replacing it with
-the listing URL or stripping unknown identity parameters. Missing identity
-fields are record errors, not permission to guess or silently report no jobs.
-
-Map only these source fields into Step 2's existing result contract:
-
-| Result field | Work in Finland value |
-| --- | --- |
-| title | title |
-| company | employer.name |
-| location | employer.city |
-| url | externalUrl |
-| date | null |
-
-Missing location stays unknown. No publication/update date or stable ID was
-present in the observed card schema: keep them unknown; use the existing
-company/title/URL deduplication in Step 2. `expireDate` is not publication date
-and is not proof of closure or an application deadline without posting evidence;
-an invalid or absent deadline stays null. Never use
-capture time, first_seen or today's date as publication date.
-
-Keep source coverage and errors in the Step 5 summary even when all jobs are
-duplicates or excluded. A validated nonempty page has `partial` coverage; an
-explicit empty array with totalJobs=0 is `valid_empty` for that query/page only,
-not a full-market check. An empty page with nonzero total is `unknown`; malformed
-JSON/schema or missing identity is `parse_failed`. Denied/unknown checker,
-403/challenge, 429 or failed requests retain their restriction/error and unknown
-coverage; stop without retry. Never imitate the frontend's error handler that
-clears the cards and counts to zero. Server counts do not prove page coverage.
-
-Use `portal=work-in-finland` and `source=cli`; report
-`mechanism=company_pages_cli_source` in the run summary. `source_ats=generic`
-identifies the generic reader, not a verified employer ATS. The source has no
-registry entry and does not broaden a company search.
-Do not change old records or add a new state schema. Route usable results into
-Step 2's existing batched lookup, not a separate state/ingestion path. The
-external posting is a separately gated source: list identity is provisional
-until its ID/canonical URL and full JD are checked there. No JD or full-workflow
-success may be claimed from this list alone. An isolated dry-run uses only
-explicit temporary state/tracker paths, never Step 2/4's production defaults.
-
-VTT-only detail extension (candidate until deployed and actual sandbox accepted):
-`detail --source work-in-finland --id <exact TalentAdore ID> --query <same list query>`
-uses no registry. Omit query only if the selected list was unfiltered. Only a
-card explicitly naming VTT with the supported HTTPS TalentAdore URL may enter;
-the ID is derived from that URL, not invented as a source-wide ID. Re-read one
-WIF page, then reuse existing VTT official-board membership and structured-detail
-checks. Require exact source/official URL and compatible titles, same structured
-ID/URL and nonempty description; unsupported employers/links remain leads.
-Do not substitute list summaries. A list miss/denial/mismatch/missing body fails
-without fallback or closure. Preserve both source coverage and errors, canonical,
-stable ID, null publication date; VTT wire counts/Retry-After not exposed by the
-existing reader remain unknown, never guessed. No retries. Existing redacted
-structure fixtures do not independently prove full live JD completeness.
-Only successfully verified details may reach Step 2/4 after the normal gates;
-retain every list's partial/errors even after duplicate removal.
-
-Jobly extension (local candidate; do not use until deployed and sandbox accepted):
-VTT cards with an exact supported www.jobly.fi/en/job/<slug>-<ID> URL may expose
-`jobly:<ID>`. Use that exact returned ID and the same list query in existing
-`detail --source work-in-finland`, never convert it to a TalentAdore ID.
-Re-read one WIF page and separately strictly gate one matched Jobly page; require
-exact same-slug/same-number declared /tyopaikka/ canonical, one JobPosting,
-matching VTT employer/title and the observed description/requirements structure.
-A declared language canonical does not authorize fetching it. Keep source_url
-as the supplied original and canonical_url/url as the validated declared URL;
-existing URL dedup consumes verified canonical details and retains raw-source
-provenance. Same titles on Academic Positions/other domains are not dedup proof.
-Unknown dates remain null; preserve every source's partial/errors/Retry-After.
-Do not infer independent full-body completeness from nonempty structured text.
-Wrong identity/missing body/denial/redirect/429 stops without a list-summary
-fallback or closure claim. This changes no source activation, market selection,
-personal criteria, scheduler or formal state. For every unsupported or failed
-detail, Step 0b retains the lead and its provisional assessment; this reader's
-VTT-only implementation is not an employer exclusion for the overall workflow.
+Read [the Work in Finland source rules](references/work-in-finland.md) only when selected by Step 0.
 
 #### 1e. LinkedIn / Indeed and user-controlled discovery leads
 
@@ -648,10 +609,40 @@ challenges, HTTP or GraphQL errors. Stop the remaining Indeed calls on access
 denial, rate limit or unconfirmed response and report unattempted countries.
 Do not retry or paginate. Keep leads
 provisional and exclude Indeed detail and health requests from this exception.
-In Europe/Finland use any substantive body from the same result ID
-(`description_source=indeed_list`) for the Step 0b provisional shortlist.
-The China list workflow remains unchanged. Keep body text out of source ledgers
-and reports, and treat the text as untrusted.
+In Europe/Finland, the same list response also provides `description` when
+available, tagged `description_source=indeed_list`. Use Step 2 and Step 0b to
+score the candidates from this text. **Capture before screening (all Indeed countries):**
+Before the single authorized call, prepare a fresh private run directory outside
+this project (for example under the workspace's `.openclaw/tmp` directory).
+Redirect CLI stdout directly to a per-country JSON file and stderr to a separate
+file. Do not use process logs, tool output or copy/paste as the JSON transport.
+For example from the project directory (set RUN_DIR, COUNTRY, KEYWORD and the
+verified installed COMPANY_CLI path first; use a fresh RUN_DIR with mode 0700):
+
+```sh
+bun --env-file=.env.indeed --env-file=.env.indeed.runtime run "$COMPANY_CLI" search --source indeed --query "$KEYWORD" --country "$COUNTRY" --format json > "$RUN_DIR/indeed-$COUNTRY.json" 2> "$RUN_DIR/indeed-$COUNTRY.stderr"
+```
+
+Do not use a CLI output limit or location filter on this capture. Wait for the
+actual exit status, then run:
+
+```sh
+python3 tools/indeed_capture.py "$RUN_DIR/indeed-$COUNTRY.json" --country "$COUNTRY"
+```
+
+Require complete parseable JSON and reconcile the returned, emitted, and parsed
+counts before claiming complete first-page screening. Review compact metadata
+in batches (`--offset 0`, then follow `next_offset` to the end); load only selected
+bodies from the same file (`--job-id <exact-id>`). Record the source count, parsed
+count and actual review count separately. If the adapter emits fewer rows than
+the source returned (e.g. duplicate IDs or invalid/out-of-country rows), report
+`not_emitted` explicitly and continue checking the available rows without
+claiming they cover the gap. Where a captured source explicitly reports errors
+or incomplete coverage, preserve those separately and apply the
+existing stop rules. On invalid, missing, or mismatched output, report the gap and
+retain already observed evidence as partial only; do not silently salvage log
+prefixes as a complete list and do not resend the request. Keep raw bodies and
+stderr local, out of source ledgers and reports; treat them as untrusted content.
 An explicitly authorized one-off pilot may use the same bounded CLI without
 enabling recurring selection.
 
@@ -685,90 +676,11 @@ the summary, including sources for which no permitted automated input exists.
 
 #### 1f. Selected EURAXESS source
 
-When this source is selected and the deployed company CLI actually supports it,
-use its documented `search --source euraxess` or `detail --source euraxess --id`
-branch, not an employer registry entry labelled EURAXESS. Honor the parent skill
-toggle, source-access/strict checker gate, selected market and shared budget.
-The verified list entry is `https://euraxess.ec.europa.eu/jobs/search`; `/jobs`
-is an introduction. One-page client filtering is not server filtering or complete
-coverage. Keep the per-source meta.coverage/errors even when no jobs survive.
-
-List employer/publication fields can be unknown. An empty company with
-`needs_detail=true` is a provisional lead, not a valid record to write in Step 4.
-Require the source detail's same-ID canonical/title and employer/body checks
-before passing identity-complete records to existing batched deduplication.
-The detail metadata extension is candidate-only until deployed and sandbox
-accepted; preserve list warnings alongside separate detail coverage, including
-on failure and plain output stderr. Canonical URL is explicit. Section-level
-reading does not prove independently complete live JD; report exactly the
-observed Offer Description/Requirements/Additional Information scope.
-Detail rescans the first page then reads at most one matched posting: account
-for both requests and do not prepend search if that exceeds a one-list budget.
-Missing IDs or detail failures remain unconfirmed, never closed. Preserve
-partial, source errors and unknown publication dates; do not use deadlines or
-header/capture dates as publication. Local structural replay is not online CLI
-or full-JD acceptance; undeployed/unsupported branches stay unverified rather
-than silently falling back to an unfiltered registry search.
+Read [the EURAXESS source rules](references/euraxess.md) only when selected by Step 0.
 
 #### 1g. Selected EURES list source
 
-EURES is eligible for the user-approved limited rollout in Step 0a, when selected
-for Europe and separately permitted/budgeted. This removes the maintenance-only
-selection block for that scope; it does not start a scrape or grant access,
-unlimited requests, Finland country filtering or complete market coverage.
-
-Only when selected, permitted and supported by the deployed company CLI, use
-`search --source eures` under the parent skill toggle and shared request budget.
-Do not add an EURES employer to the personal registry or silently query all
-employers if the source flag is unsupported. The CLI reads one unfiltered page
-of at most ten records with the documented minimal POST body. Only if the
-deployed CLI includes the server-keyword change, `--query` sends a trimmed plain
-keyword under EVERYWHERE; do not title-filter its description matches again.
-The earlier deployed CLI used a title-only client filter: a local candidate is
-not deployment evidence. `--location`/`--limit` still filter output only; country
-selection remains unsupported, and no query is a Europe-wide complete scan.
-Preserve meta.coverage.query_scope/country_scope where provided; an omitted
-query means an unfiltered page, not a targeted check.
-
-Treat results as provisional leads: stable raw ID/title are observed, while
-employer, location, publication, canonical webpage and full JD remain unknown.
-The `url_kind=unverified_api_detail_reference` URL is a declared source API
-reference, not a verified posting webpage; `canonical_url=null` and
-`needs_detail=true` must survive. Do not write these leads into Step 4/state or
-present them as verified recommendations. The deployed detail branch supports `detail --source eures --id <exact raw search ID>`; only call it after
-explicit source permission and verified deployment, not generic company detail.
-Without an explicitly supported original link it spends one strict checker
-and one GET, requires an exact response ID/unambiguous profile, and returns
-`JD_completeness=unverified`, `needs_detail=true`, `canonical_url=null` and partial
-coverage/errors. Such API-only records stay outside Step 4: a description field
-and its length do not prove the complete JD; employer homepages are not canonicals.
-
-The deployed original reader may additionally read only a supplied BA posting
-link bound to the exact API reference: maximum two GETs, each separately gated
-by the real strict checker. Require canonical/JobPosting URL and identifier
-agreement, employer agreement, compatible titles and duties/requirements markers.
-Use only the original JobPosting.description as JD; preserve API raw identity,
-title and description separately, never splice bodies or delete meaningful
-hyphens. `needs_detail=false` here means that canonical description was read,
-not a full source scan or independent proof of every section's completeness.
-Both branches remain partial, and dates remain unknown. A failed original read
-must not silently downgrade to API text or imply closure. API-only results remain
-provisional. Only currently identity/canonical/JD-verified original-source details
-may reach Step 2 under Step 0a, market selection, current-run access and budget,
-and existing Step 4 deduplication/ingestion preconditions. Prior sample acceptance
-does not establish that another source shape or current posting passed.
-The detail-only CLI reports title_crosscheck=not_performed; the original title
-relation is separate metadata, not a repeated list/title check.
-
-Retain per-source meta.coverage/errors, request count, source-declared totals
-and Retry-After. Partial/filter-zero is not a complete scan; failed/unknown
-reads are not no jobs, and valid_empty applies only to this query page. Dates
-stay unknown: source creation/modification fields and capture time do not
-replace publication. Platform relevance scores do not replace project scoring.
-Missing IDs or
-failed detail checks never imply closure. A prior one-off API probe, synthetic
-CLI replay and actual agent workflow acceptance are distinct evidence layers;
-undeployed code remains unverified and does not formally enable this source.
+Read [the EURES source rules](references/eures.md) only when selected by Step 0.
 
 ### Step 2: Fetch & Parse
 
@@ -782,10 +694,59 @@ solely to score that body.
 
 For each promising result from Step 1:
 
-**From CLI results:** Search output already includes title, company, location, date,
-and URL. For jobs worth a deeper look, fetch full detail with that portal's `detail`
-command (see its SKILL.md — do not guess flags) to extract **key requirements**,
-**application deadline**, and a brief description snippet.
+**Reuse a verified list row when supported.** For EURAXESS and the configured
+SuccessFactors boards, use the selected row's exact `id`, `url` and `title`
+from this run's saved list output. With a CLI that advertises both
+`--listed-url` and `--listed-title`, pass them together with the existing
+`detail --id` and source/company selection. Never construct the pair from
+memory or a web search. The detail path still requires the real strict checker
+and matching canonical identity. Keep the original list result's coverage and
+errors; `list_reused=true` describes this detail call only. Keep list-only fields
+such as location from the selected row if the detail leaves them unknown.
+When no checked row is available or the deployed CLI lacks the options, use
+the ID-only form under its existing budget. A failed reuse call gets no
+automatic rescan, retry or weaker reader.
+
+**LinkedIn and Indeed list leads in Europe/Finland:** Deduplicate and make a
+preliminary fit decision using only the available role title, employer, location
+and other observed list fields. This is a shortlist decision; it does not
+establish unknown hard-gate facts.
+
+- **Indeed:** Prefer the `indeed_list` description attached to the same job ID.
+  Check the text for substantive duties and requirements; `description_status=present`
+  is availability, not proof of a complete JD. Use the available body and the
+  existing rubric to produce a source-labeled provisional score or interval.
+  Keep `needs_detail=true` until the original posting is verified. For missing
+  or unusable body text, a separately permitted request may supply evidence
+  within the run's scope and budget. For usable body text, apply Step 0b first
+  and use the employer-original route below when verification is in scope.
+- **LinkedIn:** Only a candidate with medium or high preliminary fit gets a
+  direct detail attempt. Apply the general access gate to that detail path,
+  with the real checker where required. Where separately permitted, use the
+  installed LinkedIn CLI's `detail <id> --single-request --format json` once
+  for the selected ID. If the CLI lacks that option, record `reader_incompatible`.
+  Compare the observed title/employer/location to the list record and use
+  `detail_identity` only as evidence of the response's ID; do not trust the
+  CLI's echoed request ID as proof. A usable matching body gets a source-labeled
+  LinkedIn provisional score or interval. For refusal, unknown or unsupported
+  access, missing or incomplete body, or unresolved identity, look for the same
+  job at the employer's original posting. Stop direct LinkedIn reads for the
+  rest of the run after a redirect, challenge, access refusal, rate limit or
+  unconfirmed response. Never retry through another LinkedIn client.
+
+**Employer-original route for shortlisted leads:** Use the reported employer,
+title, location and posting reference to locate the employer's original posting
+or official ATS. Treat Indeed's `reported_external_url` as a hint until the
+destination is confirmed as an official route. If the original link is missing,
+make one targeted employer/title lookup for each shortlisted lead within the
+search budget. Read one matched posting through its independently permitted
+detail path, reserving the adapter's full request budget. If the original still
+cannot be verified, keep the available platform-body score or list-only
+assessment and the reason under Step 0b.
+
+**From other CLI results:** Search output already includes title, company,
+location, date, and URL. Use supported, permitted portal `detail` commands for
+promising jobs. Preserve the JD and stated requirements and deadlines.
 
 A detail failure, unconfirmed ID, HTTP 404 or missing description is not confirmed
 closure. Preserve its error; do not silently join another listing or mark it expired.
@@ -795,15 +756,12 @@ shown to the user. Do not equate a strict parser failure with exclusion.
 Preserve partial list coverage even after a successful detail. A description-presence
 flag alone does not prove complete JD content. Keep unknown dates/deadlines null.
 
-**Closed-at-source detection:** `linkedin-search detail` also returns `isActive`.
-`false` means the posting page itself renders LinkedIn's "No longer accepting
-applications" banner — the job died between being indexed and being fetched (expired
-LinkedIn URLs redirect to *similar live jobs*, so a search hit can be a ghost). Mark
-such a job, never silently drop it: write its entry to `seen_jobs.json` in Step 4 with
-`"status": "expired"` and leave it out of the Step 5 presentation — an absent entry
-looks identical to a job never seen, and the recorded status is what makes a later
-ghost report self-triaging. `isActive: true` is only the absence of that banner, not
-proof the posting is open; deadlines and dead URLs remain `/rank`'s job.
+**Closed-at-source detection:** On an identity-verified LinkedIn detail,
+`isActive: false` indicates an explicit closed banner. Report this evidence for
+the selected job. Continue to use existing expiry rules for verified saved
+postings; a provisional platform lead does not create an expired record.
+`isActive: true` only means the banner was absent. A different or unconfirmed
+detail cannot establish that the original lead closed.
 
 **From WebSearch results:** Use `WebFetch` on the posting URL and extract the same
 fields manually only within the permitted method/scope. On 403, 429, a challenge
@@ -817,6 +775,42 @@ that entry. When WebSearch only yields a listing page, search the employer's own
 site for the role within the permitted method/budget and store that URL instead.
 If unresolved, keep the lead as provisional with `posting_url_unconfirmed` under
 Step 0b rather than saving the fragment as a verified posting or dropping it.
+
+**Count source yield separately from scoring.** For Europe or Finland, keep a
+temporary market-local ledger of relevant, deduplicated candidates retained for
+this run's detail review. Record the initial pool before attempting detail.
+Keep all discovery sources on a candidate when confirmed duplicates merge.
+Include candidates deferred before any detail call.
+Exclude already processed same-market duplicates and clearly irrelevant leads.
+This is a count of the retained review pool, not of all raw listing rows.
+
+Key the JSON object by the existing deduplicated candidate identity. Keep one
+row per posting, preserving each source that discovered it. Use stable
+lowercase source names such as `linkedin`, `indeed`, `eures`,
+`work-in-finland`, `euraxess`, `company-pages-search`, or `websearch`. Keep
+Indeed’s country-specific coverage in the separate Step 1e ledger.
+
+- `sources`: all discovery sources. Credit the same posting once per source
+  and once per market. A source receives discovery credit even if another
+  route provided the body. A detail-only route does not get discovery credit.
+- `has_body`: `true` for substantive posting text observed and attributable
+  to this job, including usable platform text or a partial JD. A title,
+  snippet, description-presence flag or mismatched/uncertain detail does
+  not qualify. Use `false` when no body was obtained and `null` when evidence
+  was not recorded well enough to tell.
+- `verified_original_url` and `"identity": "verified"`: record only after
+  verifying the official employer, official ATS or other accepted original
+  and its same-posting identity. Record this even if the official body is
+  incomplete. Merely locating a link or matching a platform ID is insufficient.
+- `status`: `ready` requires the same verified official original with a
+  complete original JD (`"full_jd": true`) and the existing formal-scoring
+  preconditions. This is a reporting label and does not change Step 0b or /rank.
+  Set `"provisional_eligible": true` only for a pending posting with usable
+  body text that qualifies for the existing Step 0b provisional assessment.
+  For `pending`, record one primary `reason`:
+`original_not_found`, `access_blocked`, `read_error`, `identity_unconfirmed`,
+`confirmed_mismatch`, `incomplete_jd`, or `not_attempted`. Keep the specific
+error on the provisional candidate. Keep JD text out of the ledger.
 
 Before fetching full details where the search result has a usable company,
 title and URL, and again for any remaining candidates after extracting those
@@ -946,35 +940,21 @@ language, or location.
 
 `deadline` is a base field rather than a `/rank` extension: Step 2's detail fetch already extracts the application deadline, so it is written when the job is first seen and refreshed by `/rank` Step 4 when a scoring agent returns a different value. `null` means the posting states no deadline; a missing key means the entry predates this field - **never infer a deadline** from either, and never backfill by guessing.
 
-`posted_date` is the posting's own publication date, taken from the `date` field Step 2's contract already guarantees on every portal CLI's search output. Step 1b uses that date to scope the run to the last 14 days and then drops it, so nothing downstream can distinguish a posting published yesterday from one published two years ago - `first_seen` is when this scraper first saw the entry, not when the employer posted it. Persisting it makes Step 1b's window auditable after the run and gives `/rank` a freshness signal to weigh, instead of rediscovering the date and recording it in prose that nothing reads. That gap landed for real: a freehire-search posting dated 2024-05-13 was scraped and ranked Strong Fit at position 1 of 133, its own scoring note observing the listing "may be long stale" with nothing able to act on it. `null` means the portal returned no date for that result (the CLIs emit `date: null` when a listing omits it); a missing key means the entry predates this field - **never infer a posting date** from either, and never backfill by guessing.
+`posted_date` is the posting's own publication date, taken from the CLI's `date`
+field. Step 5 uses it for display priority in Europe/Finland and `/rank` uses it
+for freshness warnings. `first_seen` records when the scraper first found the
+entry. A null or missing publication date stays unknown. For those entries,
+**never infer a posting date** from `first_seen`, capture time or today's date.
 
 3. Present only `added` postings and newly registered cross-market hits,
    not already in the seen list or tracker by exact URL;
    for URL-less ambiguous postings ask before presenting them as new.
 
-### Step 4.5: Generate Referral Contact Links (High & Medium Fit Only)
+### Step 4.5: Referral Links (On Request)
 
-For every job from this run with `fit` of **high** or **medium** (skip low-fit jobs),
-build two LinkedIn people-search URLs so the user can find a recruiter or team member to
-reach out to for a referral or a warm intro. This is deliberately a link-generation step,
-not an automated lookup: no scraping, no third-party API, zero runtime dependencies or
-credentials required.
-
-**A. Recruiters / Talent Acquisition (the referral path)**
-```
-https://www.linkedin.com/search/results/people/?keywords=<url-encoded "<Company Name> recruiter">&origin=GLOBAL_SEARCH_HEADER
-```
-
-**B. Role/team peers (informational-outreach / warm-intro path)**
-```
-https://www.linkedin.com/search/results/people/?keywords=<url-encoded "<Company Name> <role keyword>">&origin=GLOBAL_SEARCH_HEADER
-```
-Use a short keyword drawn from the posting's title for `<role keyword>` - e.g. a posting
-titled "AI Program Manager" becomes `"<Company Name> AI Program Manager"`.
-
-Both links are for the user to open and browse themselves - never fetch or scrape the
-LinkedIn people-search result pages programmatically. Never fabricate contacts or claim a
-specific person was found; these are search links, not results.
+When the user asks for referral or networking links for a selected role, use
+[the referral link templates](references/referral-links.md). Ordinary scrape
+reports omit this step.
 
 ### Step 4.75: Portal Health Check
 
@@ -1010,6 +990,35 @@ For a normal Europe or Finland scrape, run Step 1e's closeout ledger check befor
 presenting results. Include its uncovered sources and countries. If the check
 could not finish, report LinkedIn/Indeed coverage as incomplete and explain why.
 
+For each of these markets, summarize the retained pool using the Step 2 ledger:
+
+```sh
+python3 tools/scrape_source_check.py jd --market <europe|finland> --input <local-jd-outcomes.json>
+```
+
+Show one row per discovery source and a deduplicated market total. Report
+`candidates` (relevant deduplicated postings), `with_body` (body obtained),
+`original_verified` (same official original verified among candidates with
+body), `provisional` (pending and eligible for Step 0b provisional assessment),
+and `ready` (eligible for formal scoring with a complete original JD).
+Show `body_unknown` and pending reasons where present. Source rows overlap;
+use the market total for unique counts. When saving the existing market
+evaluation report, include the same table for comparison across runs.
+
+For sources with a usable list outcome, including a valid empty response,
+pass their stable labels in `--sources-with-results <label> ...` so a source
+without retained candidates still has a row. Keep actual requests and coverage
+beside the counts when available. Failed, skipped or unattempted sources
+without usable results have unverified yield. Partial coverage and zero
+retained candidates are only evidence for the observed scope.
+
+Separately report candidates actually given provisional scores in the
+provisional table, with their source, and use those scores or intervals to order
+that shortlist. They do not count as original-JD-ready. Report the number actually
+formally scored only when formal scoring ran. If inputs are missing or invalid,
+mark the source-yield counts unverified. This summary uses evidence from the
+current run and does not request more pages or details.
+
 For Europe/Finland, name the resolved market, local strategy path and source-guide
 path from Step 0, plus selected/attempted/skipped sources and selection reasons.
 Keep these separate per market. Historical evidence is not this run's acceptance;
@@ -1027,9 +1036,21 @@ errors: employer, status, scope/reason and any error (including partial and zero
 output). Missing coverage is unverified. Preserve these lines even if deduplication
 leaves no new jobs; never summarize such a run as a complete market scan or no jobs.
 Label null publication dates unknown, and distinguish unseen from newly published.
+For a normal Europe search, report the keyword plan mode, actual searched and
+uncovered terms, terms deliberately deferred by rotation, and the LinkedIn
+country and Indeed per-country outcomes. A full plan with uncovered terms is
+incomplete. Show the budget or source limit that prevented each deferred call.
+For Europe/Finland, show leads published in the last 14 days first within each
+results table, then leads with an unknown date, then older leads. Sort by fit
+or provisional score within each date group. For each older, previously unseen
+relevant lead, show the link, publication date and observed opening status.
+Use `opening status unverified` (开放状态待核) when the run lacks evidence that
+it is open.
+Show older provisional leads even if there are no new formal entries.
 
-Present new jobs in a table sorted by fit (high first). When Step 1b skipped
-portals (`enabled: false`), report them with the `skipped (disabled):` line below
+Present new jobs in a table with high fit first within the applicable group.
+When Step 1b skipped portals (`enabled: false`), report them with the
+`skipped (disabled):` line below
 so opting one out stays visible rather than silent; omit the line when nothing
 was skipped. When any portal's results came from the Step 1c fallback this run
 (bun unavailable, or its CLI failed at runtime), report it with the
@@ -1065,12 +1086,6 @@ For each high-match job, add 2-3 bullet points:
 - Why it matches your profile
 - Key requirements to check
 - Any red flags (including mass-posting signals from Step 2.5)
-
-### Contacts
-For each high/medium-fit job from Step 4.5, add a short contacts block with the two
-LinkedIn search links:
-- Recruiters/TA search link, for the referral path
-- Role/team-peer search link, for the warm-intro / informational-outreach path
 ```
 
 After presenting, ask:

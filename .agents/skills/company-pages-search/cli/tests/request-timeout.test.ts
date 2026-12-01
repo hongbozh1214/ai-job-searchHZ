@@ -7,6 +7,7 @@ import { jsonFetch, htmlFetch } from "../src/helpers";
 // than using the injection seam, so they pin the real default path a user gets.
 
 const originalFetch = globalThis.fetch;
+const allowed = { gate: async () => true };
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
@@ -23,26 +24,26 @@ function captureInit(body: string): () => RequestInit | undefined {
 describe("request timeout", () => {
   test("jsonFetch passes an AbortSignal timeout to fetch", async () => {
     const get = captureInit("{}");
-    await jsonFetch("https://api.example/jobs");
+    await jsonFetch("https://api.example/jobs", allowed);
     expect(get()?.signal).toBeInstanceOf(AbortSignal);
   });
 
   test("htmlFetch passes an AbortSignal timeout to fetch", async () => {
     const get = captureInit("<html></html>");
-    await htmlFetch("https://acme.example/careers");
+    await htmlFetch("https://acme.example/careers", allowed);
     expect(get()?.signal).toBeInstanceOf(AbortSignal);
   });
 
   test("the signal is not already aborted when the request is made", async () => {
     const get = captureInit("{}");
-    await jsonFetch("https://api.example/jobs");
+    await jsonFetch("https://api.example/jobs", allowed);
     expect((get()?.signal as AbortSignal).aborted).toBe(false);
   });
 
-  test("redirects are followed rather than returned as opaque responses", async () => {
+  test("fetch does not automatically follow redirects", async () => {
     const get = captureInit("{}");
-    await jsonFetch("https://api.example/jobs");
-    expect(get()?.redirect).toBe("follow");
+    await jsonFetch("https://api.example/jobs", allowed);
+    expect(get()?.redirect).toBe("manual");
   });
 
   test("a request that never resolves is abandoned, not awaited forever", async () => {
@@ -52,6 +53,6 @@ describe("request timeout", () => {
     globalThis.fetch = (async () => {
       throw new Error("The operation timed out.");
     }) as unknown as typeof fetch;
-    await expect(htmlFetch("https://acme.example/careers")).rejects.toThrow(/\[timeout\]/);
+    await expect(htmlFetch("https://acme.example/careers", allowed)).rejects.toThrow(/\[timeout\]/);
   });
 });

@@ -61,12 +61,17 @@ Key flags:
 ### Fetch full job detail
 
 ```bash
-bun run .agents/skills/linkedin-search/cli/src/cli.ts detail <id|url> [--format json|plain]
+bun run .agents/skills/linkedin-search/cli/src/cli.ts detail <id|url> [--single-request] [--format json|plain]
 ```
 
 `id` is the job ID from `search` results (e.g. `4426311357`). You may also pass a full
 LinkedIn `jobs/view/...` URL or a `urn:li:jobPosting:...` URN. Returns the full description,
 seniority, employment type, job function, and industries.
+For a permitted shortlisted job in the shared workflow, use `--single-request`
+and JSON. This limits the call to one request without redirects or retries.
+`detail_identity` reports whether publisher metadata corroborates the ID; an
+explicit different ID is an error. Follow canonical job-scraper Step 2 for
+selection, access permission, original-posting fallback and scoring.
 
 ## Usage examples
 

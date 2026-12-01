@@ -37,7 +37,7 @@ test('detail uses list ID + explicit canonical + title; preserves description/re
 test('checker deny, unknown and failure never reach the protected request',async()=>{
   let calls=0
   for(const gate of [async()=>false,async()=>undefined as any,async()=>{throw Error('missing checker')}]){
-    const scan=await fetchEuraxessList({gate,fetchImpl:(async()=>{calls++;return body(list)}) as typeof fetch})
+    const scan=await fetchEuraxessList({gate,fetchImpl:(async()=>{calls++;return body(list)})})
     expect(scan.coverage).toBe('unknown');expect(scan.requests).toBe(0)
   }
   expect(calls).toBe(0)
@@ -45,18 +45,18 @@ test('checker deny, unknown and failure never reach the protected request',async
 test('transport stops 403/404/429/5xx/redirect without retry and retains Retry-After',async()=>{
   for(const [status,coverage] of [[403,'blocked'],[404,'unknown'],[429,'rate_limited'],[503,'unknown'],[302,'unknown']] as const){
     let calls=0
-    const scan=await fetchEuraxessList({gate:async()=>true,fetchImpl:(async(u,init)=>{calls++;expect(String(u)).toBe(EURAXESS_LIST);expect(init).toMatchObject({method:'GET',redirect:'manual',credentials:'omit'});return body('',status,{'retry-after':'120',location:'https://other.example'})}) as typeof fetch})
+    const scan=await fetchEuraxessList({gate:async()=>true,fetchImpl:(async(u,init)=>{calls++;expect(String(u)).toBe(EURAXESS_LIST);expect(init).toMatchObject({method:'GET',redirect:'manual',credentials:'omit'});return body('',status,{'retry-after':'120',location:'https://other.example'})})})
     expect(calls).toBe(1);expect(scan.coverage).toBe(coverage);expect(scan.jobs).toEqual([])
     if(status===429)expect(scan.retry_after).toBe('120')
   }
 })
 test('timeout, body budget, wrong media and challenge are never valid empty',async()=>{
   for(const response of [body('é'.repeat(1048577)),body('<title>Access Denied</title>'),body('{}',200,{'content-type':'application/json'})]){
-    const s=await fetchEuraxessList({gate:async()=>true,fetchImpl:(async()=>response) as typeof fetch});expect(s.jobs).toEqual([]);expect(s.coverage).not.toBe('valid_empty')
+    const s=await fetchEuraxessList({gate:async()=>true,fetchImpl:(async()=>response)});expect(s.jobs).toEqual([]);expect(s.coverage).not.toBe('valid_empty')
   }
-  expect((await fetchEuraxessList({gate:async()=>true,fetchImpl:(async()=>{throw Error('timeout')}) as typeof fetch})).coverage).toBe('unknown')
+  expect((await fetchEuraxessList({gate:async()=>true,fetchImpl:(async()=>{throw Error('timeout')})})).coverage).toBe('unknown')
   let details=0
-  await expect(fetchEuraxessDetail('800002',{gate:async()=>true,fetchImpl:(async()=>{details++;return body(list)}) as typeof fetch})).rejects.toThrow('identity_unconfirmed_first_page')
+  await expect(fetchEuraxessDetail('800002',{gate:async()=>true,fetchImpl:(async()=>{details++;return body(list)})})).rejects.toThrow('identity_unconfirmed_first_page')
   expect(details).toBe(1)
 })
 async function cli(args:string[],mode='1',fixtures:Record<string,unknown>={[EURAXESS_LIST]:{body:list},[url]:{body:detail}}){
@@ -75,6 +75,65 @@ test('existing CLI source search/detail replay with real strict checker and miss
   const d=await cli(['detail','--source','euraxess','--id','800001']),job=JSON.parse(d.stdout)
   expect(d.exit).toBe(0);expect(d.checkerCalls).toBe(2);expect(d.requests.map(r=>r.url)).toEqual([EURAXESS_LIST,url]);expect(job).toMatchObject({id:'800001',company:'Fixture University',date:null,needs_detail:false,requests:2,coverage:'partial'})
   expect(job.description).toContain('Requirements')
+})
+test('EURAXESS reuses one current list row and gates only the identified detail', async () => {
+  const listed = JSON.parse((await cli(['search', '--source', 'euraxess'])).stdout).results[0]
+  const args = ['detail', '--source', 'euraxess', '--id', listed.id, '--listed-title', listed.title, '--listed-url']
+  const withBreaks = detail.replace('Synthetic responsibilities and requirements.', 'Synthetic<br>responsibilities<br/>and requirements.')
+  expect(withBreaks).not.toBe(detail)
+  const fixtures = { [url]: { body: withBreaks } }
+  const result = await cli([...args, listed.url], '1', fixtures)
+  expect(result.exit).toBe(0)
+  expect(result.checkerCalls).toBe(1)
+  expect(result.requests.map(request => request.url)).toEqual([url])
+  const job = JSON.parse(result.stdout)
+  expect(job).toMatchObject({
+    canonical_url: url, list_reused: true, list_coverage: null, requests: 1,
+    meta: { coverage: [{ status: 'partial', scope: 'one_selected_detail' }] },
+  })
+  expect(job.description).toContain('Synthetic responsibilities and requirements.')
+  const denied = await cli([...args, url], 'deny', fixtures)
+  expect([denied.exit, denied.checkerCalls, denied.requests.length]).toEqual([1, 1, 0])
+  const rejected = await cli([...args, url.replace('800001', '800002')], '1', fixtures)
+  expect([rejected.exit, rejected.checkerCalls, rejected.requests.length]).toEqual([1, 0, 0])
+  const incomplete = await cli(args, '1', fixtures)
+  expect([incomplete.exit, incomplete.checkerCalls, incomplete.requests.length]).toEqual([1, 0, 0])
+  expect(JSON.parse(incomplete.stderr).code).toBe('BAD_ARG')
+  const mismatched = await cli([...args, url], '1', { [url]: { body: detail.replace('Synthetic researcher', 'Other role') } })
+  expect(mismatched.exit).toBe(1)
+  expect(mismatched.requests.map(request => request.url)).toEqual([url])
+  expect(mismatched.stderr).toContain('euraxess_detail_identity_mismatch')
+})
+test('CLI retains verified Offer Description when the Requirements section has no visible text', async () => {
+  const emptyRequirements = detail.replace(
+    /(>Requirements<\/h2>)[\s\S]*?(<h2\b[^>]*>Additional Information<\/h2>)/,
+    '$1<p hidden>HIDDEN_REQUIREMENTS</p></div><div>$2',
+  )
+  expect(emptyRequirements).not.toBe(detail)
+  const args = ['detail', '--source', 'euraxess', '--id', '800001', '--listed-title', 'Synthetic researcher', '--listed-url', url]
+  const result = await cli(args, '1', { [url]: { body: emptyRequirements } })
+  expect(result.exit).toBe(0)
+  expect(result.checkerCalls).toBe(1)
+  expect(result.requests.map(request => request.url)).toEqual([url])
+  const job = JSON.parse(result.stdout)
+  expect(job).toMatchObject({
+    id: '800001', canonical_url: url, company: 'Fixture University', date: null,
+    id_source: 'list_url_and_detail_canonical_path', needs_detail: true,
+    JD_completeness: 'unverified', detail_coverage: 'euraxess_requirements_empty',
+    meta: {
+      coverage: [{ status: 'partial', reason: 'euraxess_requirements_empty', requests: 1 }],
+      errors: [{ company: 'EURAXESS', error: 'euraxess_requirements_empty' }],
+    },
+  })
+  expect(job.description).toStartWith('Offer Description\nSynthetic responsibilities and requirements.')
+  expect(job.description).not.toContain('HIDDEN_REQUIREMENTS')
+  expect(job.description).not.toContain('\n\nRequirements\n')
+
+  const wrongCanonical = emptyRequirements.replace('href="' + url + '"', 'href="' + url.replace('800001', '800002') + '"')
+  const rejected = await cli(args, '1', { [url]: { body: wrongCanonical } })
+  expect(rejected.exit).toBe(1)
+  expect(rejected.stdout).toBe('')
+  expect(rejected.stderr).toContain('euraxess_detail_identity_mismatch')
 })
 test('CLI refusal, first-page ID miss and output filtering preserve unknown/partial; invalid source combinations stay offline',async()=>{
   for(const mode of ['deny','']){

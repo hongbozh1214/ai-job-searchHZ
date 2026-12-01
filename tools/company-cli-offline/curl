@@ -3,6 +3,9 @@ import os,sys
 marker=os.environ.get('COMPANY_OFFLINE_CURL_LOG')
 if marker:
     with open(marker,'a') as f: f.write('stub_invoked\n')
+if os.environ.get('COMPANY_OFFLINE_LEGACY_ROBOTS_FIXTURE') == '1' and sys.argv[-1] == 'https://offline.invalid/robots.txt':
+    print('User-agent: *\nDisallow: /\nAllow: /careers$\n\n200', end='')
+    sys.exit(0)
 allowed={'https://www.vttresearch.com/robots.txt','https://ats.talentadore.com/robots.txt'}
 if os.environ.get('COMPANY_OFFLINE_ROBOTS_FIXTURE') == '1' and sys.argv[-1] in allowed:
     print('User-agent: *\nAllow: /\n\n200', end='')
@@ -10,6 +13,10 @@ if os.environ.get('COMPANY_OFFLINE_ROBOTS_FIXTURE') == '1' and sys.argv[-1] in a
 # Ashby uses a separate explicit fixture flag; the default still denies it.
 mode=os.environ.get('COMPANY_OFFLINE_ASHBY_ROBOTS_FIXTURE')
 if mode in {'1','deny'} and sys.argv[-1] == 'https://api.ashbyhq.com/robots.txt':
+    print('User-agent: *\n' + ('Allow: /' if mode == '1' else 'Disallow: /') + '\n\n200', end='')
+    sys.exit(0)
+mode=os.environ.get('COMPANY_OFFLINE_SUCCESSFACTORS_ROBOTS_FIXTURE')
+if mode in {'1','deny'} and sys.argv[-1] in {'https://jobs.neste.com/robots.txt','https://careers.kemira.com/robots.txt'}:
     print('User-agent: *\n' + ('Allow: /' if mode == '1' else 'Disallow: /') + '\n\n200', end='')
     sys.exit(0)
 # Opt-in synthetic robots response for this one verified board, never system curl.

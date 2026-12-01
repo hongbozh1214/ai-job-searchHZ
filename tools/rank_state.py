@@ -47,10 +47,12 @@ import re
 import sys
 import tempfile
 import unicodedata
+from contextlib import nullcontext
 from datetime import date, timedelta
 from pathlib import Path
 
 from job_key import make_key, make_url_collision_key
+from state_lock import state_write_lock
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "job_scraper" / "seen_jobs.json"
@@ -721,7 +723,17 @@ def main() -> int:
     args = ap.parse_args()
     if args.command == "import-local" and args.market != "china":
         ap.error("import-local requires --market china")
-    return args.func(args)
+    writes_state = (
+        args.command in ("import-local", "register-market")
+        or (args.command == "sweep" and args.write)
+        or (args.command == "apply" and not args.dry_run)
+    )
+    try:
+        with state_write_lock(args.state) if writes_state else nullcontext():
+            return args.func(args)
+    except OSError as exc:
+        print(f"rank state: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

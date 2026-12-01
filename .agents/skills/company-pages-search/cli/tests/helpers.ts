@@ -1,4 +1,5 @@
 import { join } from "path";
+import type { FetchRequest } from "../src/helpers";
 
 const CLI_PATH = join(import.meta.dir, "../src/cli.ts");
 const EXAMPLE_REGISTRY = join(import.meta.dir, "../../company_pages.example.json");
@@ -13,7 +14,8 @@ export async function runCLI(
   args: string[],
   env: Record<string, string> = {},
 ): Promise<CLIResult> {
-  const proc = Bun.spawn(["bun", "run", CLI_PATH, ...args], {
+  const preload = process.env.COMPANY_OFFLINE_PRELOAD;
+  const proc = Bun.spawn([process.execPath, "run", ...(preload ? ["--preload", preload] : []), CLI_PATH, ...args], {
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, ...env },
@@ -46,6 +48,13 @@ export function parseJSON<T = unknown>(result: CLIResult): T {
       `Failed to parse JSON. stdout: ${result.stdout}\nstderr: ${result.stderr}`
     );
   }
+}
+
+/** Install a fixture transport without leaving Bun's preconnect available. */
+export function installOfflineFetch(impl: FetchRequest): void {
+  globalThis.fetch = Object.assign(impl, {
+    preconnect() { throw new Error("OFFLINE_UNMOCKED_FETCH_DENIED"); },
+  });
 }
 
 /** Build a Response-shaped stub without touching the network. */

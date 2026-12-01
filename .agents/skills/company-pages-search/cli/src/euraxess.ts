@@ -1,8 +1,7 @@
-import { robotsCheckPyGate, UA, type NormalizedJob } from './helpers.js'
+import { robotsCheckPyGate, UA, type GuardedFetchDeps as Deps, type ListedPosting, type NormalizedJob } from './helpers.js'
 
 export const EURAXESS_LIST = 'https://euraxess.ec.europa.eu/jobs/search'
 const ORIGIN = 'https://euraxess.ec.europa.eu', MAX = 2 * 1024 * 1024
-type Deps = { fetchImpl?: typeof fetch; gate?: (url: string) => Promise<boolean> }
 type Scan = { jobs: NormalizedJob[]; coverage: string; reason: string; errors: string[]; requests: number; received_count: number | null; total_jobs: number | null; total_pages?: number | null; retry_after: string | null }
 const normal = (v: string) => v.replace(/\s+/g, ' ').trim()
 const fail = (status: string, reason: string, requests = 0, retry_after: string | null = null): Scan => ({ jobs: [], coverage: status, reason, errors: [reason], requests, received_count: null, total_jobs: null, retry_after })
@@ -59,7 +58,7 @@ export async function parseEuraxessList(html: string): Promise<Scan> {
   return fail('parse_failed', count ? 'listing_identity_missing' : 'no_verified_list_or_explicit_empty', 1)
 }
 
-export async function parseEuraxessDetail(html: string, listed: NormalizedJob): Promise<Record<string, unknown>> {
+export async function parseEuraxessDetail(html: string, listed: NormalizedJob) {
   html = await visibleHtml(html)
   const id = euraxessId(listed.url)
   if (!id || listed.id !== id || !listed.title) throw Error('euraxess_list_identity_unconfirmed')
@@ -76,7 +75,10 @@ export async function parseEuraxessDetail(html: string, listed: NormalizedJob): 
     .on('h1', { element(e) { h1 = ''; e.onEndTag(() => { if (!suppressed) titles.push(normal(h1)) }) }, text(t) { if (!suppressed) h1 += t.text } })
     .on('main h2', { element(e) { inHeading = true; heading = ''; e.onEndTag(() => { section = normal(heading); sections[section] ??= ''; inHeading = false }) }, text(t) { if (!suppressed) heading += t.text } })
     .on('main', { text(t) { if (!suppressed && !inHeading && ['Offer Description','Requirements','Additional Information'].includes(section)) sections[section] = (sections[section] ?? '') + t.text } })
-    .on('main p, main li, main br', { element(e) { if (!suppressed && sections[section] !== undefined) sections[section] += '\n'; e.onEndTag(() => { if (!suppressed && sections[section] !== undefined) sections[section] += '\n' }) } })
+    .on('main p, main li, main br', { element(e) {
+      if (!suppressed && sections[section] !== undefined) sections[section] += '\n'
+      if (e.tagName !== 'br') e.onEndTag(() => { if (!suppressed && sections[section] !== undefined) sections[section] += '\n' })
+    } })
     .on('main dt', { element(e) { term = ''; e.onEndTag(() => { label = normal(term) }) }, text(t) { if (!suppressed) term += t.text } })
     .on('main dd', { element(e) { value = ''; e.onEndTag(() => { if (!suppressed && label && !fields[label]) fields[label] = normal(value) }) }, text(t) { if (!suppressed) value += t.text } })
     .on('main dd time[datetime]', { element(e) {
@@ -89,9 +91,14 @@ export async function parseEuraxessDetail(html: string, listed: NormalizedJob): 
   // agreement alone never suffices, and a list miss/404 is never closure.
   if (canonicals.length !== 1 || canonicals[0] !== listed.url || euraxessId(canonicals[0]) !== id || !titles.includes(normal(listed.title))) throw Error('euraxess_detail_identity_mismatch')
   if (!fields['Organisation/Company']) throw Error('euraxess_employer_missing')
-  if (!normal(sections['Offer Description'] ?? '') || !normal(sections['Requirements'] ?? '')) throw Error('euraxess_jd_sections_missing')
+  const requirements = sections['Requirements']
+  if (!normal(sections['Offer Description'] ?? '') || requirements === undefined) throw Error('euraxess_jd_sections_missing')
+  const requirementsEmpty = !normal(requirements)
   const description = ['Offer Description','Requirements','Additional Information'].filter(k => normal(sections[k] ?? '')).map(k => k+'\n'+normal(sections[k])).join('\n\n')
-  return { ...listed, needs_detail: false, company: fields['Organisation/Company'], location: fields['Country'] || listed.location, description, date: null, date_source: null, deadline, id_source: 'list_url_and_detail_canonical_path', detail_coverage: 'offer_and_requirements_sections_read', coverage: 'partial', portal: 'euraxess', observed_at: new Date().toISOString() }
+  return { ...listed, needs_detail: requirementsEmpty, company: fields['Organisation/Company'], location: fields['Country'] || listed.location, description, date: null, date_source: null, deadline, id_source: 'list_url_and_detail_canonical_path',
+    ...(requirementsEmpty ? { JD_completeness: 'unverified' } : {}),
+    detail_coverage: requirementsEmpty ? 'euraxess_requirements_empty' : 'offer_and_requirements_sections_read',
+    coverage: 'partial', portal: 'euraxess', observed_at: new Date().toISOString() }
 }
 
 async function page(url: string, deps: Deps): Promise<{ html?: string; error?: Scan }> {
@@ -115,29 +122,38 @@ async function page(url: string, deps: Deps): Promise<{ html?: string; error?: S
 export async function fetchEuraxessList(deps: Deps = {}): Promise<Scan> {
   const p=await page(EURAXESS_LIST,deps); return p.error ?? parseEuraxessList(p.html!)
 }
-export async function fetchEuraxessDetail(id: string, deps: Deps = {}): Promise<Record<string,unknown>> {
+export async function fetchEuraxessDetail(id: string, deps: Deps = {}, listed?: ListedPosting): Promise<Record<string,unknown>> {
   if (!/^[1-9]\d{0,11}$/.test(id)) throw Error('euraxess_bad_id')
-  const list=await fetchEuraxessList(deps)
-  const meta = { coverage: [{ source:'euraxess', status:list.coverage, reason:list.reason, requests:list.requests, scope:'one_source_page', retry_after:list.retry_after }], errors:list.errors.map(error=>({company:'EURAXESS',error})) }
+  const list = listed ? null : await fetchEuraxessList(deps)
+  const meta = {
+    coverage: list ? [{ source:'euraxess', status:list.coverage, reason:list.reason, requests:list.requests, scope:'one_source_page', retry_after:list.retry_after }] : [],
+    errors: list?.errors.map(error=>({company:'EURAXESS',error})) ?? [],
+  }
   const stop = (reason:string):never => {
     if(!meta.errors.some(e=>e.error===reason)) meta.errors.push({company:'EURAXESS',error:reason})
     throw Object.assign(Error(reason), { meta })
   }
-  const selected=list.jobs.find(j=>j.id===id)
-  if (!selected) stop('euraxess_identity_unconfirmed_first_page:'+list.reason)
-  const p=await page(selected!.url,deps)
+  let match: NormalizedJob | undefined
+  if (listed) {
+    if (listed.url !== `${ORIGIN}/jobs/${id}` || !normal(listed.title)) stop('euraxess_list_identity_unconfirmed')
+    match = { id, url: listed.url, title: normal(listed.title), company: '', location: null, date: null, source_ats: 'generic' }
+  } else {
+    match = list?.jobs.find(job => job.id === id)
+  }
+  const selected = match ?? stop('euraxess_identity_unconfirmed_first_page:' + list?.reason)
+  const p=await page(selected.url,deps)
   if (p.error) {
     meta.coverage.push({source:'euraxess',status:p.error.coverage,reason:p.error.reason,requests:p.error.requests,scope:'one_selected_detail',retry_after:p.error.retry_after})
     meta.errors.push(...p.error.errors.map(error=>({company:'EURAXESS',error})))
     stop('euraxess_detail_unconfirmed:'+p.error.reason)
   }
-  let job:Record<string,unknown>
-  try { job=await parseEuraxessDetail(p.html!,selected!) }
-  catch(e) {
+  const job = await parseEuraxessDetail(p.html!,selected).catch(e => {
     const reason=e instanceof Error?e.message:'euraxess_detail_parse_failed'
     meta.coverage.push({source:'euraxess',status:'parse_failed',reason,requests:1,scope:'one_selected_detail',retry_after:null})
-    meta.errors.push({company:'EURAXESS',error:reason});stop(reason)
-  }
-  meta.coverage.push({source:'euraxess',status:'partial',reason:'offer_and_requirements_sections_read',requests:1,scope:'one_selected_detail',retry_after:null})
-  return { ...job!, canonical_url:selected!.url, description_format:'text', list_coverage:list.coverage, requests:list.requests+1, meta }
+    return stop(reason)
+  })
+  meta.coverage.push({source:'euraxess',status:'partial',reason:job.detail_coverage,requests:1,scope:'one_selected_detail',retry_after:null})
+  if (job.needs_detail) meta.errors.push({company:'EURAXESS',error:job.detail_coverage})
+  return { ...job, canonical_url:selected.url, description_format:'text',
+    list_coverage:list?.coverage ?? null, list_reused: Boolean(listed), requests:(list?.requests ?? 0)+1, meta }
 }

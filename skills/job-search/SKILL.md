@@ -5,7 +5,9 @@ description: Run the private AI Job Search workspace for candidate setup, profil
 
 # Multi-market job search
 
-Operate this repository as the job-search workspace. The user may invoke it with natural language or with:
+When the configured agent workspace contains an `ai-job-search/` checkout, use the child directory as the job-search project. Keep the configured agent workspace at its existing root. Workflow paths below (`documents/`, `markets/`, `.claude/`, `tools/`, outputs and local state) are relative to that project: resolve file paths under `ai-job-search/` and run project commands with that working directory. Private `skills/` and `.agents/skills/` remain at the agent root; project compatibility links resolve to those same sources. Skill-local `references/` paths remain relative to this SKILL.md. Do not read another candidate's checkout.
+
+Operate this repository as the job-search project. The user may invoke it with natural language or with:
 
 ```text
 $job-search setup

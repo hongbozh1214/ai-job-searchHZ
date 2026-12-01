@@ -2,11 +2,43 @@ import { describe, test, expect } from "bun:test";
 import {
   scrapeGenericLinks,
   matchesFilters,
+  finlandLocationStatus,
   applyLocationsFilter,
   classifyFailure,
   type NormalizedJob,
   type RegistryEntry,
 } from "../src/helpers";
+
+describe("Finland country filter", () => {
+  test.each(["FI", "FIN", "Espoo, FI", "Helsinki (hybrid)", "Suomi", "FI-02150", "Stockholm, Sweden / Turku"])(
+    "keeps %s as a Finnish location", location => {
+      expect(matchesFilters(job({ location }), undefined, "Finland")).toBe(true)
+      expect(finlandLocationStatus(job({ location }))).toBe("finland_matched")
+    },
+  )
+
+  test.each([null, "Remote – Europe", "Research campus", "Fairfield"])(
+    "retains %s as unverified, without inventing a Finnish location", location => {
+      expect(matchesFilters(job({ location }), undefined, "FI")).toBe(true)
+      expect(finlandLocationStatus(job({ location }))).toBe("finland_unverified")
+    },
+  )
+
+  test("excludes explicit foreign locations and respects the title filter", () => {
+    expect(matchesFilters(job({ location: "Stockholm, SE" }), undefined, "Finland")).toBe(false)
+    expect(matchesFilters(job({ location: null, country: "DE" }), undefined, "Finland")).toBe(false)
+    expect(matchesFilters(job({ location: null, country: "FI" }), undefined, "Finland")).toBe(true)
+    expect(matchesFilters(job({ location: null }), "Accountant", "Finland")).toBe(false)
+  })
+
+  test("registry Finland aliases follow the same rules without changing city filters", () => {
+    const finnish = job({ location: "Espoo" }), unclear = job({ location: "Remote" })
+    const unknown = job({ location: null }), foreign = job({ location: "Berlin, DE" })
+    const jobs = [finnish, unclear, unknown, foreign]
+    expect(applyLocationsFilter(jobs, entry({ locations_filter: ["Suomi"] }))).toEqual([finnish, unclear, unknown])
+    expect(applyLocationsFilter(jobs, entry({ locations_filter: ["Espoo"] }))).toEqual([finnish, unknown])
+  })
+})
 
 const page = (body: string) => `<html><body>${body}</body></html>`;
 

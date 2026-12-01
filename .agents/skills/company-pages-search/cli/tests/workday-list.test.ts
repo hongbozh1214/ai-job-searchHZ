@@ -1,11 +1,36 @@
 import { test, expect } from 'bun:test'
 import { collectWorkdayPages, parseWorkdayDetail } from '../src/workday'
 import path from 'node:path'
-const fixtures = process.env.WORKDAY_FIXTURES!
+// Reproduce the recorded response shapes without requiring private captures.
+// A maintainer can still replay separately stored samples by setting this path.
+const fixtures = process.env.WORKDAY_FIXTURES
+async function workdayFixture(company: string, kind: '1' | '2' | 'detail') {
+  if (fixtures) return Bun.file(path.join(fixtures, `${company}-${kind}.json`)).json()
+  const novonesis = company === 'novonesis'
+  const idPrefix = novonesis ? 'JR' : 'R'
+  const host = novonesis ? 'novonesis.wd103.myworkdayjobs.com' : 'iff.wd5.myworkdayjobs.com'
+  const board = novonesis ? 'Novonesis_Careers' : 'IFF_Careers'
+  const externalPath = (id: string) => `/job/Fixture-City/Example-Position_${id}`
+  if (kind === 'detail') {
+    return { jobPostingInfo: {
+      jobReqId: `${idPrefix}1`,
+      externalUrl: `https://${host}/en-US/${board}${externalPath(`${idPrefix}1`)}`,
+      jobDescription: '<p>Analyze samples with the research team.</p>',
+    } }
+  }
+  const offset = kind === '1' ? 0 : 20
+  return {
+    total: kind === '1' ? 60 : 0,
+    jobPostings: Array.from({ length: 20 }, (_, index) => {
+      const id = `${idPrefix}${offset + index + 1}`
+      return { title: 'Example Position', externalPath: externalPath(id), bulletFields: [id] }
+    }),
+  }
+}
 for (const company of ['iff','novonesis']) {
   test(`${company}: second page total zero with twenty jobs is not empty or terminal`, async () => {
-    const first = await Bun.file(path.join(fixtures, `${company}-1.json`)).json()
-    const second = await Bun.file(path.join(fixtures, `${company}-2.json`)).json()
+    const first = await workdayFixture(company, '1')
+    const second = await workdayFixture(company, '2')
     const offsets: number[] = []
     const result = await collectWorkdayPages({company, boardUrl:`https://${company}.wd5.myworkdayjobs.com/en-US/Test`, maxPages: 3,
       getPage: async (offset) => { offsets.push(offset); return {status:200, data:offset===0?first:offset===20?second:{total:0,jobPostings:[]}} }})
@@ -17,7 +42,7 @@ test('empty is valid only for empty first page and zero total', async () => {
  expect(r.coverage).toBe('valid_empty')
 })
 test('duplicate page and request budget produce partial coverage', async () => {
- const first=await Bun.file(path.join(fixtures,'iff-1.json')).json()
+ const first=await workdayFixture('iff','1')
  const r=await collectWorkdayPages({company:'Example',boardUrl:'https://example.wd5.myworkdayjobs.com/Test',getPage:async()=>({status:200,data:first})})
  expect(r.coverage).toBe('partial');expect(r.reason).toBe('repeated_page');expect(r.jobs.length).toBe(20)
  const b=await collectWorkdayPages({company:'Example',boardUrl:'https://example.wd5.myworkdayjobs.com/Test',maxPages:1,getPage:async()=>({status:200,data:first})})
@@ -36,7 +61,7 @@ test('suffix variants preserve distinct raw identities and URLs', async () => {
 
 for (const [company,host,board] of [['iff','iff.wd5.myworkdayjobs.com','IFF_Careers'],['novonesis','novonesis.wd103.myworkdayjobs.com','Novonesis_Careers']]) {
  test(`${company} detail matches list identity and rejects missing or mismatched data`, async () => {
-  const page=await Bun.file(path.join(fixtures,`${company}-1.json`)).json(); const payload=await Bun.file(path.join(fixtures,`${company}-detail.json`)).json()
+  const page=await workdayFixture(company,'1'); const payload=await workdayFixture(company,'detail')
   const scan=await collectWorkdayPages({company,boardUrl:`https://${host}/en-US/${board}`,maxPages:1,getPage:async()=>({status:200,data:page})})
   const job=scan.jobs[0];const detail=parseWorkdayDetail(job,payload);expect(detail.description.length).toBeGreaterThan(0);expect(detail.id).toBe(job.id)
   expect(()=>parseWorkdayDetail(job,{jobPostingInfo:{...payload.jobPostingInfo,jobReqId:'R999999'}})).toThrow('detail_identity_mismatch')
@@ -52,7 +77,7 @@ test('guard denies redirects before any request to target', async () => {
 test('CLI search propagates pagination budget and unique results from fixture transport', async () => {
  const {runSearch}=await import('../src/commands/search');const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os')
  const dir=mkdtempSync(path.join(tmpdir(),'workday-cli-')),registry=path.join(dir,'company_pages.json');const prev=process.env.COMPANY_PAGES_REGISTRY;const original=process.stdout.write;let output='';let count=0
- const page=await Bun.file(path.join(fixtures,'iff-1.json')).json();writeFileSync(registry,JSON.stringify([{name:'Fixture',ats:'workday',ats_id:'',careers_url:'https://iff.wd5.myworkdayjobs.com/IFF_Careers'}]));process.env.COMPANY_PAGES_REGISTRY=registry
+ const page=await workdayFixture('iff','1');writeFileSync(registry,JSON.stringify([{name:'Fixture',ats:'workday',ats_id:'',careers_url:'https://iff.wd5.myworkdayjobs.com/IFF_Careers'}]));process.env.COMPANY_PAGES_REGISTRY=registry
  try { process.stdout.write=((chunk:any)=>{output+=String(chunk);return true}) as typeof process.stdout.write
  const code=await runSearch({company:'Fixture',format:'json'},{gate:async()=>true,fetchImpl:async()=>{count++;return new Response(JSON.stringify(page),{status:200,headers:{'Content-Type':'application/json'}})}})
  const x=JSON.parse(output);expect(code).toBe(0);expect(count).toBe(2);expect(x.results.length).toBe(20);expect(x.meta.coverage[0].status).toBe('partial');expect(x.meta.coverage[0].reason).toBe('repeated_page')
@@ -89,7 +114,7 @@ test('CLI enforces five page budget and propagates partial coverage', async () =
 test('CLI detail joins only matching fixture and gates list and detail separately', async () => {
  const {runDetail}=await import('../src/commands/detail');const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os')
  const dir=mkdtempSync(path.join(tmpdir(),'workday-detail-')),registry=path.join(dir,'registry.json');const prev=process.env.COMPANY_PAGES_REGISTRY;const original=process.stdout.write;let output='';const checks:string[]=[]
- const page=await Bun.file(path.join(fixtures,'iff-1.json')).json();const payload=await Bun.file(path.join(fixtures,'iff-detail.json')).json();const raw=page.jobPostings[0].externalPath.match(/_((?:JR|R)\d+(?:-\d+)?)$/i)[1]
+ const page=await workdayFixture('iff','1');const payload=await workdayFixture('iff','detail');const raw=page.jobPostings[0].externalPath.match(/_((?:JR|R)\d+(?:-\d+)?)$/i)[1]
  writeFileSync(registry,JSON.stringify([{name:'Fixture',ats:'workday',ats_id:'',careers_url:'https://iff.wd5.myworkdayjobs.com/IFF_Careers'}]));process.env.COMPANY_PAGES_REGISTRY=registry
  try {process.stdout.write=((chunk:any)=>{output+=String(chunk);return true}) as typeof process.stdout.write
  const code=await runDetail({company:'Fixture',id:raw,format:'json'},{gate:async u=>{checks.push(u);return true},fetchImpl:async(_u,init)=>new Response(JSON.stringify(init?.method==='GET'?payload:{total:1,jobPostings:[page.jobPostings[0]]}))})
@@ -104,7 +129,7 @@ test('conflicting paths for a duplicate id remain partial', async () => {
 test('a detail identity mismatch is reported by the CLI', async () => {
  const {runDetail}=await import('../src/commands/detail');const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os')
  const dir=mkdtempSync(path.join(tmpdir(),'workday-detail-fail-')),registry=path.join(dir,'registry.json');const prev=process.env.COMPANY_PAGES_REGISTRY;const original=process.stderr.write;let output=''
- const page=await Bun.file(path.join(fixtures,'iff-1.json')).json();const payload=await Bun.file(path.join(fixtures,'iff-detail.json')).json();const raw=page.jobPostings[0].externalPath.match(/_((?:JR|R)\d+(?:-\d+)?)$/i)[1]
+ const page=await workdayFixture('iff','1');const payload=await workdayFixture('iff','detail');const raw=page.jobPostings[0].externalPath.match(/_((?:JR|R)\d+(?:-\d+)?)$/i)[1]
  writeFileSync(registry,JSON.stringify([{name:'Fixture',ats:'workday',ats_id:'',careers_url:'https://iff.wd5.myworkdayjobs.com/IFF_Careers'}]));process.env.COMPANY_PAGES_REGISTRY=registry
  try {process.stderr.write=((chunk:any)=>{output+=String(chunk);return true}) as typeof process.stderr.write
  const code=await runDetail({company:'Fixture',id:raw,format:'json'},{gate:async()=>true,fetchImpl:async(_u,init)=>new Response(JSON.stringify(init?.method==='GET'?{jobPostingInfo:{...payload.jobPostingInfo,jobReqId:'R999999'}}:{total:1,jobPostings:[page.jobPostings[0]]}))})

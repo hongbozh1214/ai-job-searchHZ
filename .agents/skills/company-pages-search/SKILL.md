@@ -81,7 +81,7 @@ Each entry:
 - `name` — display name; also the `--company` key used by `search`/`detail`.
 - `careers_url` — the company's own careers/jobs page (used for `generic` scraping and
   as a human-readable link).
-- `ats` — one of `greenhouse` | `lever` | `smartrecruiters` | `oracle` | `workday` | `ashby` | `generic`.
+- `ats` — one of `greenhouse` | `lever` | `smartrecruiters` | `oracle` | `workday` | `ashby` | `successfactors` | `generic`.
 - `ats_id` — the ATS's board/company token. Required for the four named ATS types;
   for `ashby`, use exactly the mapped board token below; leave empty (`""`) for `generic` and `workday` (Workday uses the verified `careers_url`). **Oracle is the exception to the single-token rule:**
   its API host is tenant-specific and cannot be derived from the company name, so
@@ -118,8 +118,17 @@ Open the company's careers page and either:
    `adaptyv` or `basecamp-research`. These tokens are from the historical official
    mapping, not new live verification. Never derive a board from a company name.
    The personal registry is not updated automatically.
-6. Other unimplemented systems, including SAP SuccessFactors, remain `generic`;
-   this does not assert reliable list or detail support.
+6. The SuccessFactors reader supports only the public Career Site Builder pages
+   for Neste (`ats_id: "neste"`, `https://jobs.neste.com/search/`) and Kemira
+   (`ats_id: "kemira"`, `https://careers.kemira.com/search/?createNewAlert=false&locationsearch=&q=`).
+   These are adapter keys for verified public sites. Leave other employers on
+   their existing routes. The reader returns up to two linked search pages and
+   uses the normal `detail --company <name> --id <listing ID>` command. Detail
+   reads one canonical original and verifies its ID, employer and title before
+   returning the description. With this run's checked list row, add
+   `--listed-url <exact URL> --listed-title <exact title>` for one detail GET.
+   The ID-only form also reads at most two list pages. Check every requested
+   URL with the real strict checker and keep coverage partial.
 
 ## Commands
 
@@ -184,20 +193,24 @@ is not publication. A missing list or malformed identities fail explicitly;
 only an explicit zero Search results count with no cards is valid_empty for
 this page. All nonempty scans remain partial.
 
-Detail scans the first page again to bind the selected ID/title, then at most one
-same-origin posting GET. An ID absent from that page stays unconfirmed, never
-closed. The explicit canonical ID/URL must match the listed URL and title; it
-also requires Organisation/Company, Offer Description and Requirements from
-that same response. Additional Information is retained if present. It does not
+With this run's checked list row, add `--listed-url <exact URL>
+--listed-title <exact title>` to detail for one same-origin GET. The ID-only
+form still scans the first page; an absent ID stays unconfirmed. The explicit
+canonical ID/URL and the page title must match the list row. Detail requires
+Organisation/Company, a visible Offer Description and a Requirements heading
+from that same response. An empty Requirements section returns the visible body
+with `needs_detail=true`, `JD_completeness=unverified` and
+`euraxess_requirements_empty` for the scraper's EURAXESS branch in Step 1f.
+Additional Information is retained if present. It does not
 claim an extra Drupal ID field or independently verified full-JD completeness.
 The header date without a publication label stays unknown; only a labelled
 Application Deadline is parsed as deadline.
 
 Each URL uses the real strict checker, GET only, 15 seconds/2MiB maximum,
 credentials omitted, no redirects/retry/browser fallback. Denied/unknown, 403,
-429/Retry-After, parse failure and partial stay visible. One search makes at most
-one checker+GET; detail at most two checker+GET pairs. Do not run search and then
-detail if a one-list budget would be exceeded. Existing list/detail code is
+429/Retry-After, parse failure and partial stay visible. Search makes at most
+one checker+GET; ID-only detail at most two pairs. Reuse the checked row when
+the budget allows only one list. Existing list/detail code is
 deployed with bounded historical sample evidence; this metadata/downstream
 extension is local-only until separately deployed and sandbox accepted.
 JSON detail adds canonical_url and per-stage meta.coverage/errors; plain output
@@ -257,13 +270,17 @@ API detail endpoint, without an implicit list. Preserve the raw ID and suffixes.
 An exact response ID and an unambiguous language profile with nonempty
 title/employer/description are mandatory. The standalone CLI reports
 `title_crosscheck=not_performed`; it has not compared a previous list title.
+`country_codes` carries only structured country values supplied by that matched
+API detail. It does not implement server-side country filtering.
 
 If the selected profile's applicationInstructions explicitly supplies an HTTPS
 www.arbeitsagentur.de/jobsuche/jobdetail/ URL matching the exact source reference,
 the reader reads that page too. Maximum: two GETs, each separately permitted
 by the real strict checker, no retries/redirects or guessed URLs. No other
-application/employer links are fetched. Missing permission, errors or invalid
-original-page identity fail explicitly, without falling back to the API body.
+application/employer links are fetched. If permission or the original fails,
+preserve the independently ID-matched API body as provisional and report the
+separate original issue in `original_status`, `original_reason` and `meta.errors`.
+Missing identity fields and contradictory fields have different error codes.
 
 Require one matching canonical, one JobPosting, exact identifier/reference and
 JobPosting URL, matching employer and a compatible title. The evidenced title
@@ -302,6 +319,12 @@ Keep the credential out of command flags, logs, repository files and fixtures.
 The bridge checks that the configured credential matches the version's original
 credential before requesting anything. JobSpy uses its original 100-result
 page size. The bridge reads one page and never follows a cursor or a redirect.
+For Europe/Finland JSON, a usable description from that same response is exposed
+as plain `description` with `description_source=indeed_list`. A missing,
+oversized, unreadable or conflicting description stays explicitly labeled
+without a truncated body. Even with a body, `needs_detail=true` remains until an
+original posting is verified. Use canonical Step 2 for body-based provisional
+scoring; China remains on its existing list-only contract.
 A returned employer link stays unverified, and `date` is an Indeed
 listing date when present. Treat 403, 429, GraphQL errors and unexpected responses
 as source issues.
@@ -362,7 +385,8 @@ bun run .agents/skills/company-pages-search/cli/src/cli.ts detail --company <nam
 
 `<job id>` is the ATS's own id from a `search` result's `id` field. Only works for
 `greenhouse`/`lever`/`smartrecruiters`/`oracle`, the two supported `workday`
-boards, `ashby`, and VTT's exact `generic` URL. Other generic entries have no CLI detail.
+boards, `ashby`, the two supported `successfactors` sites, and VTT's exact
+`generic` URL. Other generic entries have no CLI detail.
 Workday detail searches the bounded list again (up to 5 pages) before requesting
 one detail; it verifies the raw ID including suffix, requisition and URL path.
 VTT detail reads one list before one detail, requiring independent JSON-LD ID,
@@ -425,44 +449,31 @@ handling; never discard coverage when pooling results.
 
 ## How this skill identifies itself
 
-Every request identifies honestly, as
-`company-pages-search-skill/1.2 (+https://github.com/hongbozh1214/ai-job-searchHZ)`.
-Browser-shaped headers are **not** the default and are never sent speculatively.
+Requests use the company-pages-search product user agent. The generic HTML and
+legacy Greenhouse, Lever, SmartRecruiters and Oracle JSON readers check the first
+URL with the real robots checker in strict mode. They handle up to two
+same-origin redirects manually and check each target separately. Reserve up to
+three page GETs and three robots checks per legacy operation. Cross-origin
+redirects, missing or unconfirmed permission, access blocks and network errors
+stop that read. HTTP 429 stops immediately and preserves `Retry-After` when
+present. Budget independently selected subsequent sources under the scraper rules.
 
-Outside the Workday/VTT/Ashby branches, a `401`/`403` may trigger a retry; the status
-alone does not establish permission. The existing generic CLI
-retries once through `curl` with a full browser header set — but only after
-`tools/robots_check.py` confirms the site's published policy permits that path. That is
-the boundary `.claude/skills/job-application-assistant/09-web-research.md` states: the
-retry exists to get past bot-filtering firewalls on sites whose robots.txt permits
-access, and it is never used to override a site that has said no.
-
-Redirects are followed **one hop at a time, and every hop is gated.** Using `curl -L`
-would have sent the browser header set to whatever host the chain ended on, whose
-`robots.txt` was never consulted, so permission granted for one origin was silently
-spent on another.
-
-A `200` whose body is not a robots.txt (an HTML error page, a JSON blob) counts as
-unreadable, not as permission. Such a body parses to zero rules and zero rules read as
-"allowed", which is a fail-open. A genuinely empty file is still allow-all per RFC 9309.
-
-The gate fails closed. If `robots.txt` cannot be read, if the checker is missing, or if
-`python3` is unavailable, permission is unconfirmed and the retry does not run — the
-entry remains unconfirmed, not evidence of no jobs. A fallback must not bypass denial. The CLI
-does not carry its own robots parser: it shells out to `tools/robots_check.py` so the
-repo has exactly one definition of what "the site permits this" means.
+Generic HTML parsing reports partial coverage, including when a page yields
+no posting links. For employer fetch errors keep the failure and coverage
+metadata when interpreting a zero result.
 
 ## Notes
 
-- Workday/VTT/Ashby gate every actual list/detail/redirect path with the real checker in
-  strict mode: one UA/request, no automatic robots redirects; refusal or unknown
-  prevents the protected request. These branches have no browser fallback and no
-  429/5xx retry. 429 stops and retains Retry-After. Other adapters retain their
-  existing retry behavior; do not extend it to these branches.
-- `locations_filter` on a registry entry and `--location` on the CLI both apply (AND);
-  set `locations_filter: []` to disable the registry-level filter for that company.
-- A 401/403 distinguishes **`robots_unconfirmed`** (we may not fetch it) from `bot_blocked`
-  (we may, and the WAF beat the retry anyway) - different problems, different fixes.
+- `locations_filter` on a registry entry and `--location` both apply (AND).
+  When targeting Finland, the country filter recognizes FI/FIN, Finland/Suomi
+  and common Finnish locations. Explicit non-Finland evidence excludes a
+  result. Unknown or ambiguous locations are retained, and `--location Finland`
+  (or a country alias) adds `location_scope=finland_unverified` in JSON. Treat
+  those leads as location pending and verify the actual work location before
+  confirming a Finland match. Other location filters use their usual substring
+  matching. Use `locations_filter: []` to remove the registry-level filter.
+- A failed checker yields `robots_unconfirmed`. A 401/403 after a permitted
+  request yields `bot_blocked`. Retain the source's outcome when reporting.
 - A list endpoint answering 404, an unknown `ats` value, or a Lever error object now
   **throw** instead of returning `[]`. A wrong `ats_id` used to read as "this employer
   has no openings" indefinitely.
@@ -470,13 +481,6 @@ repo has exactly one definition of what "the site permits this" means.
   `server_error`, `timeout`, `dns_failure`, `tls_error`) so a wrong URL is
   distinguishable from a block.
 - See `url-reference.md` for the four ATS APIs' exact shapes and known quirks.
-- The reviewed VTT offline entry is `bun run tools/company-cli-offline/run.ts`
-  from the project directory; it first proves rejection, then runs scoped replay
-  tests. The same entry with `ashby` selects only `tests/ashby.test.ts` after the
-  same rejection checks. Ashby subprocess fixtures explicitly set the separate
-  `COMPANY_OFFLINE_ASHBY_ROBOTS_FIXTURE` test flag (`1` allows, `deny` disallows);
-  otherwise the existing curl stub rejects every Ashby robots request. Exact
-  response fixture misses throw `OFFLINE_UNMOCKED_FETCH_DENIED`, never real fetch.
-  Its protection covers only the reviewed chain, not arbitrary code or the
-  full test suite. Workday fixture command tests use explicit injected transports;
-  do not run a whole suite bare or treat fixture replay as live workflow execution.
+- For offline replay, use the shared guarded entry documented in
+  `OPENCLAW_SETUP.md` under the project root. Fixtures opt into explicit
+  responses inside the reviewed test chain; unmatched requests are rejected.

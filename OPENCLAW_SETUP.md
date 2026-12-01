@@ -38,23 +38,19 @@ agent ID (use the second agent's ID in its separate workspace):
 python3 tools/doctor.py --agent job-search
 ```
 
-The check reports Bun, Python, both LaTeX engines, local portal skill files,
-OpenClaw's actual discovery of `job-search` for that agent, and the personal
-`company_pages.json` registry. It checks private paths (including source documents
-and generated CV/letter folders) for symlinks outside this checkout and fails
-when a personal file is already tracked or staged in Git. It warns if PDF text
-extraction or Chinese fonts are unavailable.
-A missing registry is a warning until you choose
-employers; a copied example registry is an error. A missing dependency or
-undiscovered runtime skill gives exit code 1. The reported `workspaceDir` must
-resolve to the current checkout, and the discovered `job-search` file must
-resolve to this checkout's `skills/job-search/SKILL.md`. A same-named skill from
-another workspace or a global override does not pass. Missing path information
-also fails: a skill name alone cannot prove isolation. Run this check in the
-same container/host as the agent so runtime paths refer to the same filesystem.
-It reads files and calls only `git ls-files`, `openclaw skills list` and
-`openclaw skills info`;
-it does not contact job sites or print registry entries.
+The preflight checks Python, Bun, local portal discovery, private paths and the
+project Git index, and the company CLI's registry path and format. A missing
+registry before setup is a warning. A copied example registry, a broken
+compatibility link, or personal data staged or tracked in the project is an
+error. Missing LaTeX engines are warnings for job search. Add
+`--require-application-tools` when checking prerequisites for PDF applications.
+
+With `--agent`, the preflight checks OpenClaw's reported `workspaceDir` and
+the actual, eligible `job-search` skill path. Run this form where the OpenClaw
+CLI and the reported paths are available, normally in the gateway container.
+Without `--agent`, only the project-side checks run and runtime discovery is
+reported as unverified. The preflight makes no portal requests and prints
+no registry entries or credentials.
 
 Gitignored files stay outside public Git, but the configured model provider may
 receive profile/CV excerpts during setup and applications. See [SECURITY.md](SECURITY.md)
@@ -88,20 +84,24 @@ requires a separate review; adding `.gitignore` rules cannot erase it.
 If you need a remotely backed private copy, create a new private repository (not a
 fork) and keep the public repository as `upstream`.
 
-For a second candidate, repeat the clone and agent registration with a different
-workspace path and agent name. Never point two candidates at the same checkout.
-If the repository is cloned inside an existing workspace, for example
-`workspace-jobs-hongbo/ai-job-search`, register the **checkout directory** as
-that agent's workspace. An outer workspace with manually added skill paths is
-not accepted by this isolation check: its default file operations and memory
-would still use a different root. Preserve any existing personal bootstrap and
-memory files when relocating an agent; do not overwrite the repository's
-tracked instructions with them. Do not use one shared skill directory for two
-candidates' local data.
-OpenClaw discovers `skills/job-search/SKILL.md` relative to its configured
-workspace, not by recursively searching an arbitrary child checkout. Run
-`python3 tools/doctor.py --agent <agent-id>` in **each** checkout to confirm
-runtime discovery before setup.
+Give each candidate a separate workspace and checkout. The preflight supports
+two layouts:
+
+- **Standalone:** OpenClaw's workspace is the checkout. The router and portal
+  skills resolve within it.
+- **Nested:** OpenClaw's workspace contains a direct child checkout named
+  `ai-job-search`, for example `workspace-jobs-hongbo/ai-job-search`. The child's `.agents` resolves to the workspace's own
+  `.agents`; both `skills/job-search/SKILL.md` paths resolve to the workspace
+  router. The CLI's default workspace-level `company_pages.json` resolves to the
+  child's registry, or an explicit `COMPANY_PAGES_REGISTRY` points inside the
+  child. Profiles, job state, application outputs and the Git index are checked
+  at the child project boundary. The optional `memory/` and `DREAMS.md` aliases
+  may point to their exact counterparts in the owning workspace. Links inside
+  aliased memory must resolve within that workspace's memory directory.
+
+Use the existing layout when maintaining a deployed agent. In each checkout directory,
+run `python3 tools/doctor.py --agent <agent-id>`. An unrelated workspace, a
+same-named global router, or a link to another candidate's data fails isolation.
 
 Use the same maintained portal code and workflow rules in each checkout. Source
 selection and keywords come from that checkout's market strategy. Keep portal
@@ -112,6 +112,21 @@ Store the credential in `.env.indeed` and the absolute
 `INDEED_JOBSPY_VENDOR_DIR` setting in `.env.indeed.runtime`. Verify both in each
 agent's runtime before calling Indeed. See canonical job-scraper Step 1e for
 source selection and request limits.
+
+## Automated checks
+
+CI discovers portal CLIs from the tracked checkout. For the company CLI it
+typechecks production sources and runs the denial self-checks and all fixtures
+through the offline entry point. To reproduce the offline CI step from a
+development checkout:
+
+```bash
+bun run tools/company-cli-offline/run.ts all
+```
+
+The Workday fixtures are synthetic by default. CI verifies code and fixture
+behavior. Use the per-agent preflight above to verify OpenClaw discovery and
+the deployment's real paths.
 
 ## Invoke
 
