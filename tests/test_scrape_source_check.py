@@ -44,6 +44,18 @@ class ScrapeSourceCheckTests(unittest.TestCase):
         self.assertFalse(check("report", FINLAND, entries(EUROPE))["ok"])
         self.assertFalse(check("report", EUROPE, entries(FINLAND))["ok"])
 
+    def test_unattended_indeed_skip_does_not_exclude_linkedin(self):
+        for phase, active in (("plan", "planned"), ("report", "ran")):
+            with self.subTest(phase=phase):
+                rows = entries(FINLAND, active)
+                skip = {"status": "skipped", "reason": "not_interactive", "evidence": "weekly run"}
+                rows["indeed:FI"] = skip
+                self.assertTrue(check(phase, FINLAND, rows)["ok"])
+                rows["linkedin"] = skip
+                result = check(phase, FINLAND, rows)
+                self.assertFalse(result["ok"])
+                self.assertTrue(any(error.startswith("linkedin:") for error in result["errors"]))
+
     def test_explicit_skip_is_valid_but_not_covered(self):
         rows = entries(FINLAND)
         rows["linkedin"] = {"status": "skipped", "reason": "explicit_exclusion",

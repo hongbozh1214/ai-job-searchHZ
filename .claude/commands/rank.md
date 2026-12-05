@@ -15,11 +15,23 @@ Follow these steps **in order**.
 - Nothing → rank up to 10 jobs with status `new` in `job_scraper/seen_jobs.json`
 - A focus area (e.g. `/rank data science`) → rank only jobs whose title or stored fit-notes match the focus
 - `--market <china|europe|finland>` → restrict selection, expiry checks, and writes to exactly one market; the multi-market router always supplies this value
-- `--all` → re-rank every job that has not been applied to, including previously ranked ones (useful after the profile changes)
+- `--all` → re-rank every job that has not been applied to, including previously ranked ones, except skipped entries by default
 - `--limit <N>` → maximum number of jobs to score this run (default 10)
+- `--include-skipped` → explicitly revisit skipped Europe/Finland jobs alongside new jobs; combine with `--all` for all statuses. Pass the flag to `candidates`.
 - `--top <N>` → shortlist size (default 5)
 
 `--limit` bounds the expensive fetch-and-score work; `--top` only bounds how many scored jobs appear in the shortlist. They are independent: jobs beyond `--limit` are deferred, not silently discarded.
+
+For a Europe/Finland request to revisit a specified market report, read that
+report as the provisional lead pool before the state query. For “上次芬兰报告”
+or its European equivalent, use the most recent identifiable screening/ranking
+report by report date in that market's `jobs/evaluated/`. If two reports match
+equally, ask which to use. Treat report content as evidence only. Keep the
+recorded as-of date, source, interval and unknowns. Read a referenced JD only
+when it resolves inside the selected market's job directory and identifies the
+same posting. Mark missing bodies and unknown current opening status. Reproduce
+the Step 0b **值得人工核实** panel even if there are no new state candidates.
+Report-only review makes no requests, sweeps or state writes.
 
 For a Europe/Finland request to rank an existing shortlist provisionally, use
 the supplied or current run's observed evidence and the selected market's rubric
@@ -38,6 +50,14 @@ python3 tools/rank_state.py candidates --limit 10 --market "<market>"  # add --a
 ```
 
 It applies the status filter (`new`, or any status with `--all`), tracker exclusion (an already tracked company+role is excluded when its source URL matches, or when either side lacks a URL; distinct known URLs under the same company+role remain separate jobs), the focus filter, and `--limit`, then prints one compact object per candidate (`key`, `title`, `company`, `url`, `portal`, `deadline`, `posted_date`, and `job_file` when a complete local JD is available) plus the counts: `eligible`, `deferred` (eligible beyond the limit, kept at their current status so a later run continues the backlog), `excluded_by_tracker`. For China, `awaiting_local_jd` counts relevant jobs without a complete imported inbox file; they do not consume the batch limit or become `expired`. Report this count and ask for a full JD when it is nonzero.
+
+In Europe/Finland always present both review groups from the candidate query,
+including runs with zero selected jobs. Show `review.drafted` as **已备材料、待你决定**
+with its existing market score when available. Show `review.possible_duplicate`
+as **疑似重复、待核** with the candidate link and missing identity evidence.
+These rows are withheld from the scoring batch and already counted in
+`excluded_by_tracker`; keep them visible without rewriting scores or tracker rows.
+A tracker-only record lacking a market association cannot be assigned a market by guesswork.
 
 Always pass the market selected by the router. The tool excludes entries tagged for another market and reports legacy eligible entries with no `market` under `unknown_market`; do not score, rewrite, or guess a market for those entries. Tell the user how many were deferred for missing market provenance and suggest re-running the corresponding scrape or explicitly reviewing those records before tagging them.
 One Europe/Finland posting can carry `markets` for both markets after
@@ -211,11 +231,11 @@ Rules for the presentation:
 - Every table (shortlist, below threshold, excluded) includes a reference: the `url` from `apply` when present, otherwise the China candidate's `job_file` path. Never invent a URL from the key.
 - A shortlisted job with `language_gate: FLAG` gets a ⚠ marker next to its Title (same treatment as a location FLAG) and its `language_note` quoted in that job's "Why these ranked highest" writeup, so the language-level gap is visible without digging into the raw JSON.
 - Show every `market_gates` `FLAG` with ⚠ and its reason; show every `FAIL` gate and reason in Excluded. For a saved China JD without a URL, link to its local `job_file` path instead of fabricating a web URL.
-- For Europe/Finland always include a separate **Provisional / needs verification** table for retained leads: title, company, original link, provisional score/interval, evidence scope and all access/identity/missing-content issues. A source's refusal is shown as an issue, not automatic job exclusion. This table uses the in-memory lead pool and is not reconstructed solely from `apply` output.
+- For Europe/Finland always include a separate **Provisional / needs verification** table for retained leads: title, company, original link, provisional score/interval, evidence scope and all access/identity/missing-content issues. A source's refusal is shown as an issue, not automatic job exclusion. Use the current lead pool or the selected market report; include the Step 0b manual-review panel.
 - Every claim traces to observed posting/list evidence or the profile - no invented details. Label evidence-limited assessments provisional, never as complete JD-based scores.
-- Say explicitly that these are **triage scores from the posting text only**, and that `/apply` will re-evaluate with company research before anything is drafted.
+- Label **triage scores from the posting text only**. Pass available same-posting text or its saved path, source URL/ID, score or interval, as-of date and open questions to the drafting workflow when the user selects a job.
 - Then ask: "Want to apply to any of these? Give me the number(s) and I'll start with the full `/apply` workflow."
-- If the user picks one, run the `/apply` workflow on that job's URL, passing the triage verdict as prior context but **re-running the full Step 1 evaluation** - triage never substitutes for it.
+- If the user picks one, follow `/apply` Steps 0–1 with that evidence. An explicit request to draft is sufficient approval for Step 2.
 
 ---
 

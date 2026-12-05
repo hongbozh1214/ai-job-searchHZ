@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 MARKET_COUNTRIES = {"europe": ("GB", "DK", "DE", "NL", "BE", "CH"),
                     "finland": ("FI",)}
 SKIP_REASONS = {
-    "explicit_exclusion", "disabled", "not_installed", "not_interactive",
+    "explicit_exclusion", "disabled", "not_installed",
     "access_denied", "reader_incompatible",
     "dependency_unavailable", "tool_approval_denied", "budget_unconfirmed",
 }
@@ -53,7 +53,7 @@ def check(phase, countries, ledger):
         evidence = isinstance(detail, str) and bool(detail.strip())
         reason = row.get("reason")
         skip_allowed = isinstance(reason, str) and (
-            reason in SKIP_REASONS or (key.startswith("indeed:") and reason == "missing_indeed_scope")
+            reason in SKIP_REASONS or (key.startswith("indeed:") and reason in {"missing_indeed_scope", "not_interactive"})
         )
         if status == "skipped" and skip_allowed and evidence:
             dispositions[key] = status

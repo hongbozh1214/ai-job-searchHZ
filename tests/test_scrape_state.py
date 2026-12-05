@@ -138,6 +138,18 @@ class ScrapeStateTests(unittest.TestCase):
         self.assertEqual(scrape_state.run_lookup([self.entry("https://example.test/2")], {}, pair)[0]["decision"], "new")
         self.assertEqual(scrape_state.run_lookup([self.entry("")], {}, pair)[0]["decision"], "tracked")
 
+    def test_lookup_retains_review_label_without_duplicate_add(self):
+        self.tracker.write_text("company,role,source,status\nAcme,Engineer,https://example.test/1,drafted\n")
+        tracked = scrape_state.tracker_pairs(self.tracker)
+        exact, uncertain = self.entry("https://example.test/1"), self.entry("")
+        rows = scrape_state.run_lookup([exact, uncertain], {}, tracked)
+        self.assertEqual([(r["decision"], r["review"]) for r in rows],
+                         [("tracked", "drafted"), ("tracked", "possible_duplicate")])
+        self.assertEqual(scrape_state.run_lookup([exact], {"k": exact}, tracked)[0]["review"], "drafted")
+        with self.assertRaises(ValueError):
+            scrape_state.run_add([exact], self.state, self.tracker)
+        self.assertFalse(self.state.exists())
+
     def test_portal_history_uses_legacy_hostname_without_emitting_entries(self):
         seen = {"old": {"url": "https://jobs.example.test/role", "company": "Private"}}
         self.assertTrue(scrape_state.portal_history(seen, "example-search", "example.test"))

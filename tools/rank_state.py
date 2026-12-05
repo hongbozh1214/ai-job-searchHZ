@@ -162,19 +162,33 @@ def norm(text) -> str:
     )
 
 
-def tracker_pairs(path: Path) -> dict[tuple[str, str], set[str]]:
-    """Track source URLs per company+role; unknown sources still exclude by pair."""
-    if not path.is_file():
-        return {}
-    import csv
-
-    pairs: dict[tuple[str, str], set[str]] = {}
-    with path.open(encoding="utf-8-sig", newline="") as fh:
-        for row in csv.DictReader(fh):
-            company, role = norm(row.get("company")), norm(row.get("role"))
-            if company:
-                pairs.setdefault((company, role), set()).add(str(row.get("source") or "").rstrip("/"))
+def tracker_pairs(path: Path) -> dict:
+    """Index tracker status by normalized employer, role and source URL."""
+    pairs = {}
+    if path.is_file():
+        import csv
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                pair = norm(row.get("company")), norm(row.get("role"))
+                if pair[0]:
+                    url = (row.get("source") or "").strip().rstrip("/")
+                    # New attempts append a row after the previous closed attempt.
+                    pairs.setdefault(pair, {})[url] = (row.get("status") or "").strip().casefold()
     return pairs
+
+
+def tracker_match(entry, tracked):
+    sources = tracked.get((norm(entry.get("company")), norm(entry.get("title"))))
+    if not sources:
+        return None
+    url = (entry.get("url") or "").strip().rstrip("/")
+    if url and url in sources:
+        if sources[url] == "drafted":
+            return "drafted"
+        return "tracked"
+    if not url or "" in sources:
+        return "possible_duplicate"
+    return None
 
 
 def entry_location_verdict(entry: dict) -> str | None:
@@ -203,6 +217,7 @@ def shortlist_eligible(entry: dict) -> bool:
 def cmd_candidates(args) -> int:
     _, seen = load_state(args.state)
     excluded = tracker_pairs(args.tracker)
+    review = {"drafted": [], "possible_duplicate": []}
 
     selected, skipped_tracker, skipped_market, unknown_market, awaiting_local_jd = [], 0, 0, 0, 0
     for key, stored in seen.items():
@@ -215,17 +230,6 @@ def cmd_candidates(args) -> int:
                 continue
         entry = market_view(stored, args.market)
         status = entry.get("status")
-        if args.all:
-            if status == "skipped":
-                continue
-        elif status != "new":
-            continue
-        known_sources = excluded.get((norm(entry.get("company")), norm(entry.get("title"))))
-        candidate_url = str(entry.get("url") or "").rstrip("/")
-        if known_sources is not None and (not candidate_url or not known_sources - {""} or
-                                          "" in known_sources or candidate_url in known_sources):
-            skipped_tracker += 1
-            continue
         if args.focus:
             haystack = " ".join(
                 [str(entry.get("title") or ""), str(entry.get("company") or "")]
@@ -234,6 +238,20 @@ def cmd_candidates(args) -> int:
             ).lower()
             if args.focus.lower() not in haystack:
                 continue
+        match = tracker_match(entry, excluded)
+        if args.market in ("europe", "finland") and match in review and status != "expired":
+            review[match].append({field: entry.get(field) for field in
+                                  ("company", "title", "url", "rank_score", "deadline", "status")} | {"key": key})
+            skipped_tracker += 1
+            continue
+        if status == "skipped":
+            if not args.include_skipped or args.market == "china":
+                continue
+        elif status != "new" and not args.all:
+            continue
+        if match:
+            skipped_tracker += 1
+            continue
         if args.market == "china":
             saved = entry.get("job_file")
             try:
@@ -270,6 +288,7 @@ def cmd_candidates(args) -> int:
                 "selected": selected,
                 "deferred": max(0, eligible - len(selected)),
                 "excluded_by_tracker": skipped_tracker,
+                "review": review,
                 "excluded_by_market": skipped_market,
                 "unknown_market": unknown_market,
                 "awaiting_local_jd": awaiting_local_jd,
@@ -697,6 +716,7 @@ def main() -> int:
     cand.add_argument("--tracker", type=Path, default=TRACKER)
     cand.add_argument("--inbox", type=Path, default=INBOX, help="China inbox; candidates must have a readable local JD")
     cand.add_argument("--all", action="store_true", help="include every non-skipped status")
+    cand.add_argument("--include-skipped", action="store_true", help="also review skipped Europe/Finland postings")
     cand.add_argument("--focus", help="substring filter over title, company and stored fit notes")
     cand.add_argument("--limit", type=int, default=DEFAULT_LIMIT, help="0 for no cap")
     cand.set_defaults(func=cmd_candidates)

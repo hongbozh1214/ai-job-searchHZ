@@ -43,6 +43,31 @@ def _sections(text: str) -> dict[str, str]:
 
 
 class RankCommandSpec(unittest.TestCase):
+    def test_high_potential_panel_keeps_the_main_ranking_and_named_report_scope(self):
+        scrape = SCRAPER_SKILL.read_text()
+        panel = scrape.split("show **值得人工核实**", 1)[1].split("They remain in the evaluation queue", 1)[0]
+        for rule in ("Strong Fit band", "one or two concrete", "confirmed vetoes",
+                     "[0,100]", "Count each posting", "existing file in this market"):
+            self.assertIn(rule, panel)
+        self.assertIn("lower bound for", scrape)
+        rank = COMMAND.read_text()
+        for rule in ("specified market report", "as-of date", "inside the selected market",
+                     "no requests, sweeps or state writes"):
+            self.assertIn(rule, rank)
+
+    def test_selected_posting_handoff_preserves_provisional_rating_and_source_limits(self):
+        apply = (REPO / ".claude/commands/apply.md").read_text()
+        for rule in ("saved JD first", "use that evidence offline", "HTTP 403 or 429",
+                     "only a title, snippet or ranking summary", "conflicting identities"):
+            self.assertIn(rule, apply.split("## Step 1:")[0])
+        tracker = apply.split("### Step 6b: Record the Application", 1)[1]
+        for rule in ("leave this cell empty", "Never use a midpoint",
+                     "preserve any existing numeric rating as historical", "full-JD archive pending"):
+            self.assertIn(rule, tracker)
+        self.assertNotIn("retry with browser headers", apply)
+        skill = (REPO / ".claude/skills/job-application-assistant/SKILL.md").read_text()
+        self.assertIn("follow `/apply` Steps 0–1", skill)
+
     def test_command_file_exists_with_lint_compliant_header(self):
         self.assertTrue(COMMAND.is_file(), "command spec missing")
         first_line = COMMAND.read_text(encoding="utf-8").splitlines()[0]

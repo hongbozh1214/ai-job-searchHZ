@@ -30,17 +30,17 @@ If `documents/profile/01-candidate-profile.md` or
 skill directory are methodology and blank templates, never candidate evidence.
 
 ### Step 1: Research & Evaluate Fit
-- Fetch the job posting content (use WebFetch for URLs). **A 403 is not a dead end** - follow the escalation order in `09-web-research.md` before concluding a page is unavailable, and prefer the employer's own careers posting over an aggregator listing
+- For Europe/Finland follow `/apply` Steps 0–1 on the selected posting: reuse its observed body, prior score interval and open questions. Follow that entry's permission and stop conditions for any requested live read.
 - Keep the **full posting text verbatim** for Step 3b to archive - never a summary
 - Analyze the posting for required competencies, keywords, and priorities
-- Research the company (website, LinkedIn, mission, recent news), per `09-web-research.md`
+- For a saved-evidence draft, use verified facts already available. Limit any separately requested live company research to the /apply Step 0 boundaries.
 - Read the scoring rules from `04-job-evaluation.md`, the candidate-specific
   preferences from `documents/profile/04-job-evaluation.md`, and the candidate
   facts from `documents/profile/01-candidate-profile.md`
 - Score the posting against those local facts and preferences
 - Present the evaluation table and verdict
 - Suggest whether the candidate should call the employer before applying (see `04-job-evaluation.md` for guidance)
-- Ask the user if they want to proceed with an application
+- If the user already requested drafts for this posting, proceed with the selected evidence. Otherwise ask whether to prepare the materials.
 
 ### Step 2: Tailor CV
 - Before writing either document, run the read-only `tools/application_key.py` preflight from `/apply` Step 2 with the posting's company, role, URL (if available) and market. Derive ordinary names by the **Subfolder naming** rule in `documents/README.md`; the helper preserves an open row's marker and assigns a dated slug to a new attempt after a closed application, even when both URLs are identical. Reuse its selected slug for the CV, cover letter, tracker marker, and Step 3b archive path. If the helper fails on an ambiguous posting, ask before creating any file.
@@ -50,7 +50,8 @@ skill directory are methodology and blank templates, never candidate evidence.
   candidate-specific statements in `documents/profile/05-cv-templates.md`,
   and contact data from `documents/profile/01-candidate-profile.md` and the
   local master CV; never copy tracked placeholders into a generated CV
-- Create `cv/main_<company>_<role>.tex` with tailored content
+- Resolve each output using `/apply` Step 2, including its Europe/Finland Word selection, copy and verification rules. Write the tailored CV using the selected extension.
+- For Europe/Finland follow the **Requirement coverage (both documents)** section of `/apply` Step 2 for the CV, letter and candidate-only review, including when a scrape leads directly to drafting.
 - Adjust: profile statement, skills section, experience bullet emphasis, section order
 
 ### Step 3: Write Cover Letter
@@ -59,7 +60,7 @@ skill directory are methodology and blank templates, never candidate evidence.
 - Follow the structure and active template in tracked `06-cover-letter-templates.md`,
   approved personal patterns in `documents/profile/06-cover-letter-templates.md`,
   and contact/signature facts in `documents/profile/01-candidate-profile.md`
-- Create `cover_letters/cover_<company>_<role>.tex`
+- Create the cover letter using its separately selected template and extension.
 - Ensure the letter connects specific experience to the role requirements
 
 ### Step 3b: Record the Application

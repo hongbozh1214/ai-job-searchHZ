@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from job_key import make_key, make_url_collision_key
-from rank_state import load_state, norm, save_state, tracker_pairs
+from rank_state import load_state, norm, save_state, tracker_pairs, tracker_match
 from state_lock import state_write_lock
 
 
@@ -49,22 +49,25 @@ def decision(candidate, seen, tracked):
         raise ValueError("posting url must be a string")
     url = source(url)
     pair = (norm(company), norm(title))
+    match = tracker_match(candidate, tracked)
+    review = {}
+    if candidate.get("market") in ("finland", "europe") and match in ("drafted", "possible_duplicate"):
+        review["review"] = match
     same_url = [(key, row) for key, row in seen.items()
                 if isinstance(row, dict) and url and source(row.get("url")) == url]
     if len(same_url) > 1:
         return {"decision": "ambiguous", "reason": "multiple saved entries share this URL"}
     if same_url:
         key, row = same_url[0]
-        return {"decision": "seen_url", "key": key, "market": row.get("market"),
+        return {**review, "decision": "seen_url", "key": key, "market": row.get("market"),
                 "markets": row.get("markets", []), "status": row.get("status")}
 
     saved_pair = [(key, row) for key, row in seen.items() if isinstance(row, dict)
                   and (norm(row.get("company")), norm(row.get("title"))) == pair]
     if any(not url or not source(row.get("url")) for _, row in saved_pair):
         return {"decision": "ambiguous", "reason": "same company and title with missing URL"}
-    tracked_urls = tracked.get(pair, set())
-    if any(not url or not old or url == old for old in tracked_urls):
-        return {"decision": "tracked", "reason": "same posting already in application tracker or missing URL"}
+    if match:
+        return {**review, "decision": "tracked", "reason": match}
 
     key = make_key(company, title, url)
     if key in seen:

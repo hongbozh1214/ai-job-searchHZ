@@ -98,6 +98,27 @@ class Candidates(RankStateCase):
             "the user has to know a re-run continues it",
         )
 
+    def test_review_groups_and_explicit_revisit_use_only_the_requested_market(self):
+        tracker = self.tmp / "tracker.csv"
+        tracker.write_text("company,role,source,status\nAcme,Draft,https://example.test/1,rejected\n"
+                           "Acme,Draft,https://example.test/1,drafted\nAcme,Maybe,,drafted\n"
+                           "Acme,Sent,https://example.test/4,applied\n")
+        self.write_state({
+            "draft": entry(title="Draft", url="https://example.test/1", status="ranked", rank_score=81),
+            "maybe": entry(title="Maybe", url="https://example.test/2"),
+            "skip": entry(title="Skip", status="skipped"),
+            "sent": entry(title="Sent", url="https://example.test/4"),
+            "foreign": entry(title="Maybe", market="finland"),
+        })
+        before = self.state.read_bytes(), tracker.read_bytes()
+        out = self.run_tool("candidates", "--tracker", str(tracker))
+        self.assertEqual(out["selected"], [])
+        self.assertEqual([(r["key"], r["rank_score"]) for r in out["review"]["drafted"]], [("draft", 81)])
+        self.assertEqual([r["key"] for r in out["review"]["possible_duplicate"]], ["maybe"])
+        out = self.run_tool("candidates", "--tracker", str(tracker), "--include-skipped")
+        self.assertEqual([r["key"] for r in out["selected"]], ["skip"])
+        self.assertEqual((self.state.read_bytes(), tracker.read_bytes()), before)
+
     def test_limit_zero_means_no_cap(self):
         self.write_state({f"k{i}": entry(title=f"Role {i}") for i in range(15)})
         out = self.run_tool("candidates", "--limit", "0", "--tracker", str(self.tmp / "none.csv"))

@@ -251,6 +251,20 @@ class DraftedMeansDraftedToEveryReader(unittest.TestCase):
         self.assertEqual(result.returncode, 0, f"lint_skills.py failed:\n{result.stdout}{result.stderr}")
 
 
+class EuropeanTailoringTests(unittest.TestCase):
+    def test_candidate_review_reaches_both_drafting_entry_points_and_reviewer(self):
+        apply = APPLY.read_text(encoding="utf-8")
+        coverage = section(APPLY, "### Requirement coverage (both documents)").split(
+            "For other markets,", 1)[0]
+        for rule in ("candidate-only review", "3–5 strongest", "one concrete, evidenced example",
+                     "materially affects eligibility", "outside the CV"):
+            self.assertIn(rule, coverage)
+        self.assertIn("Requirement coverage (both documents)", SKILL.read_text(encoding="utf-8"))
+        self.assertIn("<INSERT_APPLICABLE_STEP_2_COVERAGE_RULES_HERE>", apply)
+        self.assertIn("apply the Step 2 selection to both Part A and Part B", apply)
+        self.assertIn("candidate-only comparison from Step 2 here", apply)
+
+
 class ApplyArchivesThePosting(unittest.TestCase):
     """Step 6b must also write the posting text it is holding to the archive."""
 

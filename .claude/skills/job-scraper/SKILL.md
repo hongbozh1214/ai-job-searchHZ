@@ -258,6 +258,26 @@ such as pay, required language, work authorization and contract. Within each
 Step 5 publication-date group, order by the supported score (the lower bound for
 an interval). Keep the upper bound visible for manual review. Do not count
 provisional rows as ready for formal scoring.
+At the top of the Europe/Finland report, show **值得人工核实** for up to
+three distinct postings with substantive same-posting evidence, a supported
+strength, an interval reaching the Strong Fit band (currently U ≥ 75), and
+one or two concrete outstanding questions whose answers could change the
+decision. Exclude confirmed closure, confirmed vetoes and unsupported
+[0,100] estimates from this panel. Prefer the higher supported lower bound
+among qualifying rows. Show employer, role, link, interval, the evidenced
+strength and what to check. For example, 58–83 with documented enzyme
+analysis skills and an unresolved experience dimension (the required scope
+of team leadership) can appear
+here even when 64–67 ranks higher in the main table. Count each posting
+once across the report. Keep every other provisional lead in its usual group.
+Unweighted gates such as work authorization may be important questions;
+they do not widen the numerical interval.
+
+When saving the market report, retain the source link or posting ID, body
+source, observation date if known, interval, unresolved questions and any
+already saved same-posting JD path. Link only an existing file in this market.
+A report excerpt or score alone is insufficient to reconstruct the body.
+
 They remain in the evaluation queue even if a full-score count is zero. In a
 combined scrape/rank run pass these in-memory leads to this provisional table;
 do not require a formal seen-job row just to show their assessment. Provisional
@@ -516,7 +536,16 @@ Read [the Work in Finland source rules](references/work-in-finland.md) only when
 **Europe/Finland source ledger.** Before live search, record a decision for
 LinkedIn and each Indeed country in this market using the dedicated list rules
 below. Reconcile the same scope before presenting results, including after a
-run resumes. Run both checks from the project directory:
+run resumes. Apply the same ledger to weekly runs and replacement runs. Preserve
+explicit exclusions and budgets from the authorized task. A replacement label
+alone excludes neither source. Distinguish a user-requested interactive search
+from an unattended rerun: Indeed's interactive-only scope does not transfer to
+a background task. Record `not_interactive` for that Indeed skip. Decide
+LinkedIn separately using its own rules and actual task scope. An explicit
+task exclusion stays in force even if the rerun happens in chat.
+If a scheduled trigger was skipped or paused, report that separately from
+the sources actually called by the replacement; a manual run does not
+reactivate the schedule. Run both checks from the project directory:
 
 ```sh
 python3 tools/scrape_source_check.py plan --market <europe|finland> --input <local-plan.json>
@@ -814,7 +843,7 @@ error on the provisional candidate. Keep JD text out of the ledger.
 
 Before fetching full details where the search result has a usable company,
 title and URL, and again for any remaining candidates after extracting those
-fields, save just `{company,title,url}` objects in a temporary JSON array
+fields, save `{company,title,url,market}` objects in a temporary JSON array
 outside the repository. Query in one batch:
 
 ```bash
@@ -829,6 +858,8 @@ registration command below. Recheck immediately before saving in Step 4:
 `add` validates every entry against the current state again. If a candidate
 lacks a company or title, resolve it from the original posting first; never
 guess an identity from a snippet.
+
+For Europe/Finland carry each lookup `review` label into the report even when deduplication skips the fetch or write. List `drafted` under **已备材料、待你决定** and `possible_duplicate` under **疑似重复、待核** with the candidate link.
 
 For every candidate:
 - If the URL matches any existing `seen_jobs.json` entry (`seen_url`), do not create a
@@ -1091,7 +1122,7 @@ For each high-match job, add 2-3 bullet points:
 After presenting, ask:
 > "Want me to evaluate any of these in detail? Just give me the number(s)."
 
-If the user picks a number, invoke the **job-application-assistant** skill workflow (fit evaluation first, then CV + cover letter if approved).
+If the user picks a number, invoke the **job-application-assistant** skill workflow with the selected posting identity, observed text or saved path, source, interval and open questions. Follow /apply Steps 0–1.
 
 If the run found many new jobs (roughly 8+), also suggest `/rank` - it batch-scores all new postings against the full fit framework and returns a ranked shortlist, which beats eyeballing a long table. (`/rank` sets the `ranked` and `expired` status values in `seen_jobs.json`; treat both as already-seen for dedup purposes.)
 
